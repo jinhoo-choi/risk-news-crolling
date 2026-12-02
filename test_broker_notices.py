@@ -392,11 +392,11 @@ class BrokerNoticeTests(unittest.TestCase):
             finally:
                 os.chdir(old)
 
-    def run_main(self, errors):
+    def run_main(self, errors, *, error_status=404):
         def get(url, **kwargs):
             kind = next(x['type'] for x in b.BROKERS if x['url'] == url)
             if kind in errors:
-                return response(kind, status=404, body='Not Found')
+                return response(kind, status=error_status, body='HTTP error')
             if kind in ('kb', 'kiwoom'):
                 return response(kind, body='<tbody></tbody>')
             return response(kind)
@@ -418,6 +418,55 @@ class BrokerNoticeTests(unittest.TestCase):
         self.assertIn('degraded', summary)
         self.assertIn('404', summary)
         self.assertEqual(saved, 3)  # Healthy empty feeds may clean old nonmatching rows.
+
+    def test_samsung_410_is_skipped_without_touching_csv(self):
+        def get(url, **kwargs):
+            kind = next(x['type'] for x in b.BROKERS if x['url'] == url)
+            if kind == 'samsung':
+                return response(kind, status=410, body='Gone')
+            if kind in ('kb', 'kiwoom'):
+                return response(kind, body='<tbody></tbody>')
+            return response(kind)
+
+        old = os.getcwd()
+        with tempfile.TemporaryDirectory() as tmp:
+            try:
+                os.chdir(tmp)
+                Path('data').mkdir()
+                history = Path('data/삼성증권.csv')
+                original = b'legacy history must remain byte-for-byte unchanged\n'
+                history.write_bytes(original)
+                summary = Path(tmp)/'summary.md'
+                with patch.dict(os.environ, {'GITHUB_STEP_SUMMARY': str(summary)}), \
+                     patch.object(b.requests, 'get', side_effect=get), \
+                     patch.object(b.time, 'sleep'), \
+                     patch.object(b, 'save_csv', wraps=b.save_csv) as save:
+                    rc = b.main()
+                report = json.loads(Path('broker_notices_status.json').read_text())
+                self.assertEqual((rc, report['status'], report['failed_sources']), (0, 'success', 0))
+                source = next(s for s in report['sources'] if s['company'] == '삼성증권')
+                self.assertEqual((source['status'], source['http_status'], source['count']), ('skipped', 410, 0))
+                self.assertIn('HTTP 410 Gone', source['error'])
+                self.assertIn('수집 제외', source['error'])
+                self.assertEqual(save.call_count, 6)
+                self.assertNotIn('삼성증권', [call.args[0] for call in save.call_args_list])
+                self.assertEqual(history.read_bytes(), original)
+                self.assertIn('| 삼성증권 | skipped | 410 |', summary.read_text())
+                self.assertIn('삼성증권 공지 410 Gone은 수집 제외', summary.read_text())
+            finally:
+                os.chdir(old)
+
+    def test_other_sources_404_and_410_remain_degraded(self):
+        for kind in self.brokers:
+            if kind == 'samsung':
+                continue
+            for code in (404, 410):
+                with self.subTest(kind=kind, code=code):
+                    rc, report, _, saved = self.run_main({kind}, error_status=code)
+                    self.assertEqual((rc, report['status'], report['failed_sources'], saved),
+                                     (1, 'degraded', 1, 6))
+                    source = next(s for s in report['sources'] if s['company'] == self.brokers[kind]['company'])
+                    self.assertEqual((source['status'], source['http_status']), ('error', code))
 
     def test_single_failure_preserves_successful_sources(self):
         rc, report, _, saved = self.run_main({'miraeasset'})
@@ -515,3 +564,4 @@ class BrokerNoticeTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+

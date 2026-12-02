@@ -259,6 +259,11 @@ def crawl_broker(broker: dict, status=None) -> list:
                     raise
                 time.sleep(1)
         status.update(http_status=res.status_code, response_url=res.url)
+        if broker["type"] == "samsung" and res.status_code == 410:
+            reason = "HTTP 410 Gone — 삼성증권 공지 페이지 폐기(수집 제외)"
+            status.update(status="skipped", error=reason)
+            print(f"  [{company}] skipped / 410: {reason}")
+            return []
         res.raise_for_status()
         raw_items = parse_notices(res, broker)
         items = [item for item in raw_items if matches_notice_title(item.get("title"))]
@@ -332,7 +337,7 @@ def main():
     for broker in BROKERS:
         status = {}
         items = crawl_broker(broker, status)
-        if status["status"] != "error":
+        if status["status"] in ("ok", "empty"):
             try:
                 save_csv(broker["company"], items)
             except Exception as e:
@@ -351,6 +356,7 @@ def main():
         error = s.get("error", "").replace("|", "\\|").replace("\n", " ")
         summary.append(f"| {s['company']} | {s['status']} | {s['http_status']} | {s['count']} | {s['retained_count']} | {s.get('undated_count', 0)} | {error} |")
     summary.append("제목에 신용·대출·오류 중 하나라도 포함된 공지만 저장합니다. 키워드 일치 0건은 수집 실패가 아닙니다.")
+    summary.append("삼성증권 공지 410 Gone은 수집 제외")
     summary.append("메일은 공식 등록일(published_date)이 KST 오늘인 공지만 표시합니다. 등록일 미확인·구형 CSV는 수집일로 대체하지 않습니다.")
     summary.append("KB·키움은 기존 공통 파서 유지. empty는 HTTP 성공·0건이며 목록 완전성 보증은 아닙니다. 신한은 공식 게시판 구조를 검증합니다.")
     if os.environ.get("GITHUB_STEP_SUMMARY"):
