@@ -1,0 +1,52 @@
+name: NH notice TLS and parsing (read-only)
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - broker_notices.py
+      - certs/nh-globalsign-rsa-ov-2018.pem
+      - test_broker_notices.py
+      - tests/fixtures/broker_notices/nh-leaf-20261207.pem
+      - .github/workflows/nh_notice_tls.yml
+
+permissions:
+  contents: read
+
+jobs:
+  nh-notice:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install requests beautifulsoup4
+      - name: Inspect NH public certificate chain
+        shell: bash
+        run: |
+          # Diagnostic only: the next step independently requires verified HTTPS.
+          timeout 20 openssl s_client -connect www.nhsec.com:443 -servername www.nhsec.com -showcerts </dev/null || true
+      - name: Verify NH HTTP 200 and official notice fields
+        run: |
+          python - <<'PY'
+          from urllib.parse import urlparse
+          import requests
+          from broker_notices import BROKERS, HEADERS, _nh_ca_bundle, crawl_broker, parse_notices
+          broker = next(x for x in BROKERS if x['type'] == 'nhqv')
+          with _nh_ca_bundle() as ca:
+              response = requests.get(broker['url'], headers=HEADERS, timeout=(10, 20), verify=ca)
+          assert response.status_code == 200, response.status_code
+          rows = parse_notices(response, broker)
+          assert rows, 'No verified NH notice rows'
+          assert all(x['title'] and x['published_date'] and
+                     urlparse(x['url']).hostname == 'www.nhsec.com' for x in rows)
+          state = {}
+          crawl_broker(broker, state)
+          assert state['status'] == 'ok' and state['http_status'] == 200, state
+          print({'http_status': 200, 'parsed_notices': len(rows), 'crawl_status': state['status']})
+          for row in rows[:2]:
+              print({k: row[k] for k in ('title', 'published_date', 'url')})
+          # No main(), CSV writes, subscription consume, mail, history or ACK.
+          PY

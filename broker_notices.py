@@ -6,10 +6,13 @@ data/ 폴더에 증권사별 CSV 저장
 
 import requests
 from bs4 import BeautifulSoup
+from contextlib import contextmanager, nullcontext
 import csv
 import json
 import os
 import re
+from pathlib import Path
+import tempfile
 import time
 from datetime import datetime, timezone, timedelta
 from urllib.parse import urlencode, urljoin
@@ -67,6 +70,26 @@ HEADERS = {
         "Chrome/120.0.0.0 Safari/537.36"
     )
 }
+
+
+@contextmanager
+def _nh_ca_bundle():
+    """Complete NH's missing intermediate chain without changing trust roots.
+
+    Server leaf AIA: http://secure.globalsign.com/cacert/gsrsaovsslca2018.crt
+    Downloaded over HTTPS from that official path; issuer is GlobalSign Root R3.
+    Intermediate SHA256 (DER):
+    b676ffa3179e8812093a1b5eafee876ae7a6aaf231078dad1bfb21cd2893764a
+    The server leaf is not pinned/trusted; normal expiry/hostname/root checks apply.
+    """
+    roots = Path(requests.certs.where()).read_bytes()
+    intermediate = (Path(__file__).parent / "certs" / "nh-globalsign-rsa-ov-2018.pem").read_bytes()
+    # A per-request temporary bundle avoids global CA changes and runtime AIA I/O.
+    # Missing/unreadable certificates fail before any HTTP request.
+    with tempfile.TemporaryDirectory(prefix="nh-notice-ca-") as directory:
+        bundle = Path(directory) / "ca.pem"
+        bundle.write_bytes(roots.rstrip() + b"\n" + intermediate)
+        yield str(bundle)
 
 
 def publication_date(value) -> str:
@@ -248,8 +271,13 @@ def crawl_broker(broker: dict, status=None) -> list:
         for attempt in range(attempts):
             status["attempts"] = attempt + 1
             try:
-                res = requests.get(url, headers=HEADERS,
-                                   timeout=(5, 15) if broker["type"] == "shinhan" else 10)
+                options = {"headers": HEADERS,
+                           "timeout": (5, 15) if broker["type"] == "shinhan" else 10}
+                context = _nh_ca_bundle() if broker["type"] == "nhqv" else nullcontext(None)
+                with context as nh_ca:
+                    if nh_ca is not None:
+                        options["verify"] = nh_ca
+                    res = requests.get(url, **options)
                 break
             except requests.exceptions.SSLError:
                 raise

@@ -4,6 +4,8 @@ from contextlib import ExitStack
 import importlib.util
 import json
 import os
+import shutil
+import subprocess
 from pathlib import Path
 import tempfile
 import unittest
@@ -549,8 +551,74 @@ class BrokerNoticeTests(unittest.TestCase):
                  patch.object(b.requests, 'get', side_effect=requests.ConnectTimeout('connect')) as get, \
                  patch.object(b.time, 'sleep') as sleep:
                 self.assertEqual(b.crawl_broker(broker, state), [])
-            get.assert_called_once_with(broker['url'], headers=b.HEADERS, timeout=10)
+            if broker['type'] == 'nhqv':
+                self.assertEqual(get.call_count, 1)
+                self.assertEqual(get.call_args.args, (broker['url'],))
+                self.assertEqual(get.call_args.kwargs['timeout'], 10)
+                self.assertIsInstance(get.call_args.kwargs['verify'], str)
+                self.assertFalse(Path(get.call_args.kwargs['verify']).exists())
+            else:
+                get.assert_called_once_with(broker['url'], headers=b.HEADERS, timeout=10)
             sleep.assert_not_called()
+
+    def test_nh_complete_chain_bundle_keeps_verified_notice_parsing(self):
+        state = {}
+        def get(url, **kwargs):
+            self.assertEqual(url, self.brokers['nhqv']['url'])
+            bundle = Path(kwargs['verify']).read_bytes()
+            roots = Path(requests.certs.where()).read_bytes()
+            issuer = (Path(b.__file__).parent / 'certs/nh-globalsign-rsa-ov-2018.pem').read_bytes()
+            self.assertEqual(bundle, roots.rstrip() + b'\n' + issuer)
+            return response('nhqv')
+        with patch.object(b.requests, 'get', side_effect=get) as call:
+            items = b.crawl_broker(self.brokers['nhqv'], state)
+        self.assertFalse(Path(call.call_args.kwargs['verify']).exists())
+        self.assertEqual((state['status'], state['http_status'], state['count']), ('ok', 200, 12))
+        self.assertTrue(items)
+        self.assertTrue(all(x['title'] and x['published_date'] and
+                            x['url'].startswith('https://www.nhsec.com/') for x in items))
+
+    def test_nh_missing_bundle_and_invalid_certificates_fail_closed(self):
+        state = {}
+        with patch.object(b.Path, 'read_bytes', side_effect=OSError('CA bundle missing')), \
+             patch.object(b.requests, 'get') as get:
+            self.assertEqual(b.crawl_broker(self.brokers['nhqv'], state), [])
+        get.assert_not_called()
+        self.assertEqual((state['status'], state['error_type']), ('error', 'OSError'))
+        for reason in ('certificate has expired', 'hostname mismatch',
+                       'unable to get local issuer certificate'):
+            state = {}
+            with self.subTest(reason=reason), \
+                 patch.object(b.requests, 'get', side_effect=requests.exceptions.SSLError(reason)) as get, \
+                 patch.object(b.time, 'sleep') as sleep:
+                self.assertEqual(b.crawl_broker(self.brokers['nhqv'], state), [])
+            self.assertEqual(get.call_count, 1)
+            self.assertTrue(get.call_args.kwargs['verify'])
+            self.assertEqual((state['status'], state['error_type']), ('error', 'SSLError'))
+            sleep.assert_not_called()
+
+    @unittest.skipUnless(shutil.which('openssl'), 'OpenSSL CLI required for certificate fixtures')
+    def test_nh_real_chain_requires_trusted_root_hostname_and_validity(self):
+        # Public leaf captured from the failing server. Fixed historical time
+        # keeps this offline regression valid after the leaf expires/rotates.
+        leaf = str(FIXTURES / 'nh-leaf-20261207.pem')
+        issuer = str(Path(b.__file__).parent / 'certs/nh-globalsign-rsa-ov-2018.pem')
+        base = ['openssl', 'verify', '-attime', '1796644800', '-no-CApath', '-no-CAstore',
+                '-CAfile', requests.certs.where()]
+        def verify(arguments):
+            return subprocess.run(arguments + [leaf], capture_output=True, text=True)
+        missing = verify(base + ['-verify_hostname', 'www.nhsec.com'])
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn('unable to get local issuer certificate', missing.stderr)
+        full = base + ['-untrusted', issuer]
+        self.assertEqual(verify(full + ['-verify_hostname', 'www.nhsec.com']).returncode, 0)
+        self.assertNotEqual(verify(full + ['-verify_hostname', 'wrong.example']).returncode, 0)
+        expired = full.copy(); expired[3] = '1893456000'
+        self.assertNotEqual(verify(expired + ['-verify_hostname', 'www.nhsec.com']).returncode, 0)
+        # An intermediate alone must not become a new trust root.
+        self.assertNotEqual(verify(['openssl', 'verify', '-attime', '1796644800',
+                                   '-no-CApath', '-no-CAstore',
+                                   '-CAfile', issuer]).returncode, 0)
 
     def test_healthy_run_and_legacy_empty_are_distinguished(self):
         rc, report, summary, saved = self.run_main(set())
