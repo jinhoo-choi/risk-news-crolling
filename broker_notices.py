@@ -10,6 +10,7 @@ import csv
 import json
 import os
 import re
+import ssl
 import time
 from datetime import datetime, timezone, timedelta
 from urllib.parse import urlencode, urljoin
@@ -248,8 +249,18 @@ def crawl_broker(broker: dict, status=None) -> list:
         for attempt in range(attempts):
             status["attempts"] = attempt + 1
             try:
-                res = requests.get(url, headers=HEADERS,
-                                   timeout=(5, 15) if broker["type"] == "shinhan" else 10)
+                options = {"headers": HEADERS,
+                           "timeout": (5, 15) if broker["type"] == "shinhan" else 10}
+                if broker["type"] == "nhqv":
+                    # NH only: use the runner's maintained OpenSSL trust store,
+                    # retaining Requests' certificate and hostname verification.
+                    # Do not globally replace certifi or retry with verify=False.
+                    paths = ssl.get_default_verify_paths()
+                    ca_store = paths.cafile or paths.capath
+                    if not ca_store:
+                        raise requests.exceptions.SSLError("NH 시스템 CA 신뢰 저장소 미확인")
+                    options["verify"] = ca_store
+                res = requests.get(url, **options)
                 break
             except requests.exceptions.SSLError:
                 raise

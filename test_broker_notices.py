@@ -549,7 +549,47 @@ class BrokerNoticeTests(unittest.TestCase):
                  patch.object(b.requests, 'get', side_effect=requests.ConnectTimeout('connect')) as get, \
                  patch.object(b.time, 'sleep') as sleep:
                 self.assertEqual(b.crawl_broker(broker, state), [])
-            get.assert_called_once_with(broker['url'], headers=b.HEADERS, timeout=10)
+            options = dict(headers=b.HEADERS, timeout=10)
+            if broker['type'] == 'nhqv':
+                paths = b.ssl.get_default_verify_paths()
+                options['verify'] = paths.cafile or paths.capath
+            get.assert_called_once_with(broker['url'], **options)
+            sleep.assert_not_called()
+
+    def test_nh_system_trust_store_keeps_verified_notice_parsing(self):
+        for cafile, capath, expected in [('/system/ca.pem', '/system/certs', '/system/ca.pem'),
+                                       (None, '/system/certs', '/system/certs')]:
+            paths = b.ssl.DefaultVerifyPaths(cafile, capath, '', '', '', '')
+            state = {}
+            with self.subTest(cafile=cafile), \
+                 patch.object(b.ssl, 'get_default_verify_paths', return_value=paths), \
+                 patch.object(b.requests, 'get', return_value=response('nhqv')) as get:
+                items = b.crawl_broker(self.brokers['nhqv'], state)
+            get.assert_called_once_with(self.brokers['nhqv']['url'], headers=b.HEADERS,
+                                        timeout=10, verify=expected)
+            self.assertEqual((state['status'], state['http_status'], state['count']), ('ok', 200, 12))
+            self.assertTrue(items)
+            self.assertTrue(all(x['title'] and x['published_date'] and
+                                x['url'].startswith('https://www.nhsec.com/') for x in items))
+
+    def test_nh_missing_trust_store_and_invalid_certificates_fail_closed(self):
+        paths = b.ssl.DefaultVerifyPaths(None, None, '', '', '', '')
+        state = {}
+        with patch.object(b.ssl, 'get_default_verify_paths', return_value=paths), \
+             patch.object(b.requests, 'get') as get:
+            self.assertEqual(b.crawl_broker(self.brokers['nhqv'], state), [])
+        get.assert_not_called()
+        self.assertEqual((state['status'], state['error_type']), ('error', 'SSLError'))
+        for reason in ('certificate has expired', 'hostname mismatch',
+                       'unable to get local issuer certificate'):
+            state = {}
+            with self.subTest(reason=reason), \
+                 patch.object(b.requests, 'get', side_effect=requests.exceptions.SSLError(reason)) as get, \
+                 patch.object(b.time, 'sleep') as sleep:
+                self.assertEqual(b.crawl_broker(self.brokers['nhqv'], state), [])
+            self.assertEqual(get.call_count, 1)
+            self.assertTrue(get.call_args.kwargs['verify'])
+            self.assertEqual((state['status'], state['error_type']), ('error', 'SSLError'))
             sleep.assert_not_called()
 
     def test_healthy_run_and_legacy_empty_are_distinguished(self):
