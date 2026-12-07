@@ -1,0 +1,37 @@
+name: KB notice connectivity (read-only)
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - broker_notices.py
+      - test_broker_notices.py
+      - tools/diagnose_kb_notices.py
+      - .github/workflows/kb_notice_connectivity.yml
+
+permissions:
+  contents: read
+
+jobs:
+  kb-notice:
+    strategy:
+      fail-fast: false
+      matrix:
+        probe: [1, 2, 3]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install requests beautifulsoup4
+      - name: Compare original timeout with KB bounded retries
+        run: python tools/diagnose_kb_notices.py --output kb-probe-${{ matrix.probe }}.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kb-connectivity-${{ matrix.probe }}
+          path: kb-probe-${{ matrix.probe }}.json
+          if-no-files-found: error
+          retention-days: 7
