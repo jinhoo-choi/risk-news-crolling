@@ -1094,7 +1094,14 @@ def acknowledge(queue, jid):
     else:
         queue.put('jobs/'+jid+'.json', job, sha)
     checkpoint('ack_complete')
-    notify_reviews(queue, job)
+    try:
+        notify_reviews(queue, job)
+    except Exception as error:
+        # Production acceptance, history verification and durable ACK are above
+        # this boundary. Keep the notice's sending/uncertain reservation intact;
+        # an optional owner notice must not relabel completed delivery as failed.
+        record_error('owner_notification', error, 'post_ack_notification_failed')
+        print('::warning::발송 후 담당자 운영 알림 미확인 — 원본 접수·seen·ACK 유지; 알림 자동 재발송 금지')
     # Cleanup follows durable ACK and the notice that reads the review records.
     if job.get('mode') == 'production' and not job.get('self_test'):
         try:

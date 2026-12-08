@@ -15,6 +15,8 @@ permissions:
 
 jobs:
   nh-notice:
+    # Third-party availability is diagnostic; offline regression remains strict.
+    continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
@@ -29,6 +31,8 @@ jobs:
           # Diagnostic only: the next step independently requires verified HTTPS.
           timeout 20 openssl s_client -connect www.nhsec.com:443 -servername www.nhsec.com -showcerts </dev/null || true
       - name: Verify NH HTTP 200 and official notice fields
+        id: verify
+        continue-on-error: true
         run: |
           python - <<'PY'
           from urllib.parse import urlparse
@@ -50,3 +54,12 @@ jobs:
               print({k: row[k] for k in ('title', 'published_date', 'url')})
           # No main(), CSV writes, subscription consume, mail, history or ACK.
           PY
+      - name: Report actual NH diagnostic outcome
+        if: always()
+        env:
+          NH_OUTCOME: ${{ steps.verify.outcome }}
+        run: |
+          echo "### NH 외부 HTTPS 진단: $NH_OUTCOME (참고용)" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$NH_OUTCOME" != success ]; then
+            echo '::warning::NH 실제 HTTPS/파싱 미확인. 인증서·네트워크 원인은 후속 수정하며 정규 발송·오프라인 회귀 결과와 구분합니다.'
+          fi

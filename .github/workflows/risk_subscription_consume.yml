@@ -63,11 +63,15 @@ jobs:
           EMAIL_PASSWORD: ${{ secrets.EMAIL_PASSWORD }}
         run: python risk_subscription.py notify-error
       - name: Persist optional private diagnostics after history and ACK
+        id: diagnostics
+        continue-on-error: true
         if: always()
         env:
           RISK_QUEUE_TOKEN: ${{ secrets.RISK_QUEUE_TOKEN }}
         run: python risk_diagnostics.py
       - name: Persist private workflow outcomes (never resend)
+        id: workflow_audit
+        continue-on-error: true
         if: always()
         env:
           RISK_QUEUE_TOKEN: ${{ secrets.RISK_QUEUE_TOKEN }}
@@ -83,3 +87,22 @@ jobs:
             echo 'RISK_AUDIT state=failed recorded=false stage=started'
             exit 1
           fi
+
+      - name: Report delivery stages and supplementary warnings
+        if: always()
+        env:
+          CONSUME_OUTCOME: ${{ steps.consume.outcome }}
+          HISTORY_OUTCOME: ${{ steps.history.outcome }}
+          ACK_OUTCOME: ${{ steps.ack.outcome }}
+          DIAGNOSTICS_OUTCOME: ${{ steps.diagnostics.outcome }}
+          AUDIT_OUTCOME: ${{ steps.workflow_audit.outcome }}
+        run: |
+          echo '### 정규 소비 단계 (실제 접수 건수는 수신자 영수증 기준)' >> "$GITHUB_STEP_SUMMARY"
+          echo "- consume=$CONSUME_OUTCOME / seen=$HISTORY_OUTCOME / ACK=$ACK_OUTCOME" >> "$GITHUB_STEP_SUMMARY"
+          for item in "진단_저장=$DIAGNOSTICS_OUTCOME" "감사_저장=$AUDIT_OUTCOME"; do
+            echo "- $item" >> "$GITHUB_STEP_SUMMARY"
+            case "$item" in
+              *=success) ;;
+              *) echo "::warning::발송 후 부가 작업 확인 필요: $item. accepted 재발송 금지." ;;
+            esac
+          done

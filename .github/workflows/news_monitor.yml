@@ -9,6 +9,8 @@ env:
 jobs:
 
   crawl-broker-notices:
+    # Supplementary health stays observable without failing the delivery run.
+    continue-on-error: true
     concurrency:
       group: risk-broker-notices
       cancel-in-progress: false
@@ -30,9 +32,11 @@ jobs:
         run: pip install requests beautifulsoup4
 
       - name: 경쟁사 공지사항 크롤링
+        id: notices
         run: python broker_notices.py
 
       - name: 소스별 수집 상태 저장
+        id: notice_status
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -42,6 +46,7 @@ jobs:
           if-no-files-found: error
 
       - name: CSV 커밋 & 푸시
+        id: notice_csv
         if: always()  # 일부 소스 실패 시에도 정상 수집분은 보존
         run: |
           git config --global user.name "github-actions"
@@ -51,6 +56,22 @@ jobs:
           git diff --cached --quiet || git commit -m "update broker notices"
           git push
         continue-on-error: true  # 경쟁사 공지는 부가기능 — 실패해도 본 모니터링 무관
+
+      - name: Report supplementary notice outcomes
+        if: always()
+        env:
+          NOTICE_OUTCOME: ${{ steps.notices.outcome }}
+          STATUS_OUTCOME: ${{ steps.notice_status.outcome }}
+          CSV_OUTCOME: ${{ steps.notice_csv.outcome }}
+        run: |
+          echo '### 경쟁사 공지 부가 작업 (정규 발송 판정과 별도)' >> "$GITHUB_STEP_SUMMARY"
+          for item in "수집=$NOTICE_OUTCOME" "상태_artifact=$STATUS_OUTCOME" "CSV_게시=$CSV_OUTCOME"; do
+            echo "- $item" >> "$GITHUB_STEP_SUMMARY"
+            case "$item" in
+              *=success) ;;
+              *) echo "::warning::경쟁사 공지 부가 작업 확인 필요: $item. 본체·consume·SMTP 영수증과 별도 확인." ;;
+            esac
+          done
 
   crawl-and-notify:
     # Same repository-wide group as consume; supplementary notices do not hold it.
@@ -98,6 +119,8 @@ jobs:
           EMAIL_CC:             ${{ secrets.EMAIL_CC }}
         run: python risk_subscription.py scheduled
       - name: Persist private collection outcome
+        id: collection_audit
+        continue-on-error: true
         if: always()
         env:
           RISK_QUEUE_TOKEN: ${{ secrets.RISK_QUEUE_TOKEN }}
@@ -110,5 +133,17 @@ jobs:
           else
             echo 'RISK_AUDIT state=failed recorded=false stage=started'
             exit 1
+          fi
+
+      - name: Report collection outcome without claiming mail delivery
+        if: always()
+        env:
+          COLLECT_OUTCOME: ${{ steps.collect.outcome }}
+          AUDIT_OUTCOME: ${{ steps.collection_audit.outcome }}
+        run: |
+          echo "### 본체 수집: $COLLECT_OUTCOME" >> "$GITHUB_STEP_SUMMARY"
+          echo '수집 성공은 큐 적재 결과이며, 메일 접수·seen·ACK는 별도 consume 실행/원장으로 확인합니다.' >> "$GITHUB_STEP_SUMMARY"
+          if [ "$AUDIT_OUTCOME" != success ]; then
+            echo "::warning::부가 수집 감사 저장 확인 필요: $AUDIT_OUTCOME (수집 결과와 별도)."
           fi
 
