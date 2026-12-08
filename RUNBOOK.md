@@ -266,10 +266,10 @@ awk -F',' 'NR>1 && $20!="" && $20+0<140' exposure_data.csv | wc -l   # 영
 
 - **2026-10-16 변경:** 아래 과거 설명의 최근 2일·수집일 출력 기준은 폐기했다. 메일은 `published_date`(공식 등록일)가 KST 오늘인 공지만 표시한다. 상세는 문서 끝의 당일 공지 기준을 따른다.
 - 공지 수집은 `broker_notices.py`. KB·키움 URL 및 공통 파서, CSV `date,company,title,url`, `(company,title)` 중복 제거, 30일 보관은 유지한다. 신한은 아래 10/15 복구 경로를 사용한다. `date`는 기존처럼 수집일이다.
-- **1개 이상 소스의 HTTP/연결/응답 구조/CSV 저장 오류 → `degraded`, exit 1.** 모든 소스를 시도한 뒤 판정한다. 정상 수집분은 저장한다.
+- **2026-12-08 변경: 소스의 HTTP/연결/응답 구조/CSV 저장 오류는 경고로 기록하고 exit 0으로 끝낸다.** 일부 또는 전 소스 실패 모두 전체 상태는 `degraded`, 실패 소스는 `error`로 유지한다. 모든 소스를 시도하며 정상 수집분은 저장하고 실패 소스의 기존 CSV는 보존한다. TLS 검증·소스 주소·재시도 정책은 바꾸지 않는다.
 - `broker_notices_status.json`: KST 확인시각, 전체 상태, 실패 소스 수, 소스별 HTTP/최종 URL/상태/원본 파싱 건수(`count`)/필터 일치 건수(`retained_count`)/오류. Actions Summary에도 표로 기록한다. `broker-notices-status-{run_id}` artifact로 7일 보관한다. JSON은 CSV 수집 폴더 밖에 둔다.
 - `ok`: 필터 전 1건 이상 파싱(키워드 일치 0건이어도 정상). `empty`: HTTP 성공·필터 전 0건. KB·키움의 기존 공통 파서는 목록 완전성을 검증하지 않으며 `legacy_generic`으로 구분한다. 기존 키움 0건이 실제 무공지라는 의미는 아니다.
-- 공지 작업의 `continue-on-error`는 제거했다. 실패하더라도 artifact 업로드와 정상 CSV 커밋 단계는 `always()`로 수행한다. 본 뉴스 작업은 기존 `needs` 및 `if: always()`를 유지하므로 공지 오류 때문에 중단되지 않는다.
+- 소스 실패를 잡 전체의 `continue-on-error`로 숨기지 않고 스크립트에서 경고·exit 0으로 처리한다. artifact 업로드와 정상 CSV 커밋 단계는 기존 `always()`를 유지한다. 본 뉴스 잡은 공지 잡에 대한 `needs` 없이 별도 동시실행 그룹 `risk-monitor`에서 실행하며, 공지 잡은 `risk-broker-notices`를 사용해 본체·consume을 기다리게 하지 않는다. 상태 파일 기록·artifact 업로드 같은 관측 자체의 오류를 무조건 성공으로 바꾸지는 않는다.
 
 ### 공개 응답 확인
 
@@ -299,7 +299,7 @@ awk -F',' 'NR>1 && $20!="" && $20+0<140' exposure_data.csv | wc -l   # 영
 
 - 공식 [새소식 화면](https://ir.shinhaninvest.com/siw/customer-center/notification/nNoticeCFM/view.do)의 `SIDATA`가 게시판 호스트 `bbs2.shinhansec.com`을 지정한다. `nNoticeCFM.js`는 `/siw/board/message/list.do?boardName=nNoticeCFM&frameName=noticeCFMFrm`을, `page.js`는 해당 호스트의 iframe URL을 만든다. 로그인 없는 이 공식 공개 HTML 목록을 직접 GET한다.
 - 목록 주소: `https://bbs2.shinhansec.com/siw/board/message/list.do?boardName=nNoticeCFM&frameName=noticeCFMFrm`. EUC-KR, `boardName=nNoticeCFM`, `table.bbs_list_type1`, `.subject a`의 `javascript:view(messageId,messageNumber)`, 제목·등록일 구조를 검증한다. 고정/일반 목록의 동일 messageId는 1개로 정리한다. 메뉴/오류 화면·미확인 빈 목록·구조 불일치는 error다. HTTP 200만으로 성공을 판정하지 않는다.
-- 신한 GET의 연결/읽기/연결리셋 오류만 1초 뒤 **1회** 재시도한다(총 2회, connect/read timeout 5/15초). TLS 인증·HTTP 오류·파싱 오류는 재시도하지 않는다. `attempts`를 상태 JSON에 남긴다. 다른 6곳의 주소·파서·단일 GET/10초 및 제목 OR 키워드는 그대로다. 실패 시 기존 CSV를 보존하고 전체는 degraded/exit 1이다.
+- 신한 GET의 연결/읽기/연결리셋 오류만 1초 뒤 **1회** 재시도한다(총 2회, connect/read timeout 5/15초). TLS 인증·HTTP 오류·파싱 오류는 재시도하지 않는다. `attempts`를 상태 JSON에 남긴다. 다른 6곳의 주소·파서·단일 GET/10초 및 제목 OR 키워드는 그대로다. 실패 시 기존 CSV를 보존하고 전체는 degraded/경고·exit 0이다(2026-12-08 변경).
 - CSV의 `date`는 기존과 같은 수집일이다. 경로 복구 시 과거 미수집 공지가 현재 목록에 남아 있으면 새 수집일로 들어갈 수 있다. 과거 수집·발송 이력을 임의로 만들어 넣지 않는다.
 - `tests/fixtures/broker_notices/shinhan.html`은 공식 목록에서 boardName과 목록 테이블만 추출했다. 고정글 7+일반 15-중복 ID 1=21건, 제목 키워드 일치 4건인 고정 fixture다. 현재 운영 건수를 뜻하지 않는다. `test_broker_notices.py`는 총 32건으로 실제 링크/인코딩/중복, 구조 오류, 1회 재시도/상한, HTTP/TLS 무재시도, 부분 실패 degraded, 다른 6곳 보존을 검증한다.
 - KB·키움은 기존 공통 파서다. KB의 파싱 건수와 키움의 empty만으로 목록 완전성을 보증하지 않는다. 전체 success는 현재 구현상 오류 소스가 없다는 의미다. 운영 장애의 누락 대조와 복구 결과는 담당자에게만 보고한다.
