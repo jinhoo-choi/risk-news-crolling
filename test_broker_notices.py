@@ -542,9 +542,9 @@ class BrokerNoticeTests(unittest.TestCase):
             self.assertEqual((get.call_count, state['status'], state['error_type']), (1, 'error', expected))
             sleep.assert_not_called()
 
-    def test_other_six_sources_keep_single_read_and_timeout(self):
+    def test_other_five_sources_keep_single_read_and_timeout(self):
         for broker in b.BROKERS:
-            if broker['type'] == 'shinhan':
+            if broker['type'] in ('shinhan', 'kb'):
                 continue
             state = {}
             with self.subTest(company=broker['company']), \
@@ -560,6 +560,83 @@ class BrokerNoticeTests(unittest.TestCase):
             else:
                 get.assert_called_once_with(broker['url'], headers=b.HEADERS, timeout=10)
             sleep.assert_not_called()
+
+    def test_kb_transient_connection_and_read_errors_recover_with_backoff(self):
+        for error in (requests.ConnectTimeout, requests.ReadTimeout, requests.ConnectionError):
+            for failures in (1, 2):
+                with self.subTest(error=error.__name__, failures=failures):
+                    state = {}
+                    res = response('kb', body='<tbody><tr><td><a href="/notice/1">대출 조건 안내</a>'
+                                   '</td><td>2026.12.08</td></tr></tbody>')
+                    with patch.object(b.requests, 'get', side_effect=[error('transient')] * failures + [res]) as get, \
+                         patch.object(b.time, 'sleep') as sleep:
+                        items = b.crawl_broker(self.brokers['kb'], state)
+                    self.assertEqual((get.call_count, state['attempts'], state['status']),
+                                     (failures + 1, failures + 1, 'ok'))
+                    self.assertEqual([c.args for c in sleep.call_args_list], [(1,), (2,)][:failures])
+                    for call in get.call_args_list:
+                        self.assertEqual(call.args, (self.brokers['kb']['url'],))
+                        self.assertEqual(call.kwargs, dict(headers=b.HEADERS, timeout=(20, 10)))
+                    self.assertEqual((state['http_status'], state['count'], state['retained_count'],
+                                      state['parser']), (200, 1, 1, 'legacy_generic'))
+                    self.assertEqual((items[0]['title'], items[0]['published_date'], items[0]['url']),
+                                     ('대출 조건 안내', '2026-12-08', 'https://www.kbsec.com/notice/1'))
+
+    def test_kb_persistent_timeout_remains_error_after_three_attempts(self):
+        state = {}
+        with patch.object(b.requests, 'get', side_effect=requests.ConnectTimeout('connect')) as get, \
+             patch.object(b.time, 'sleep') as sleep:
+            self.assertEqual(b.crawl_broker(self.brokers['kb'], state), [])
+        self.assertEqual((get.call_count, state['attempts'], state['status'], state['error_type'],
+                          state['http_status'], state['count'], state['retained_count']),
+                         (3, 3, 'error', 'ConnectTimeout', None, 0, 0))
+        self.assertEqual([c.args for c in sleep.call_args_list], [(1,), (2,)])
+
+    def test_kb_http_parse_and_tls_errors_are_not_retried(self):
+        for effect, error in ((response('kb', status=503, body='unavailable'), 'HTTPError'),
+                              (response('kb', status=410, body='gone'), 'HTTPError'),
+                              (requests.exceptions.SSLError('certificate'), 'SSLError')):
+            with self.subTest(error=error, effect=effect):
+                state = {}
+                args = {'side_effect': effect} if isinstance(effect, Exception) else {'return_value': effect}
+                with patch.object(b.requests, 'get', **args) as get, patch.object(b.time, 'sleep') as sleep:
+                    self.assertEqual(b.crawl_broker(self.brokers['kb'], state), [])
+                self.assertEqual((get.call_count, state['status'], state['error_type']), (1, 'error', error))
+                sleep.assert_not_called()
+        state = {}
+        with patch.object(b.requests, 'get', return_value=response('kb', body='')) as get, \
+             patch.object(b, 'parse_notices', side_effect=ValueError('parse')), \
+             patch.object(b.time, 'sleep') as sleep:
+            self.assertEqual(b.crawl_broker(self.brokers['kb'], state), [])
+        self.assertEqual((get.call_count, state['status'], state['error_type']), (1, 'error', 'ValueError'))
+        sleep.assert_not_called()
+
+    def test_kb_exhausted_connection_failure_preserves_csv_and_degraded_status(self):
+        def get(url, **kwargs):
+            kind = next(x['type'] for x in b.BROKERS if x['url'] == url)
+            if kind == 'kb':
+                raise requests.ConnectTimeout('connect')
+            return response(kind, body='')
+        old = os.getcwd()
+        with tempfile.TemporaryDirectory() as tmp:
+            try:
+                os.chdir(tmp)
+                Path('data').mkdir()
+                path = Path('data/KB증권.csv')
+                before = b'keep existing KB history\n'
+                path.write_bytes(before)
+                with patch.object(b.requests, 'get', side_effect=get), \
+                     patch.object(b, 'parse_notices', return_value=[]), \
+                     patch.object(b.time, 'sleep'), patch.dict(os.environ, {'GITHUB_STEP_SUMMARY': ''}):
+                    self.assertEqual(b.main(), 1)
+                self.assertEqual(path.read_bytes(), before)
+                report = json.loads(Path('broker_notices_status.json').read_text())
+                source = next(s for s in report['sources'] if s['company'] == 'KB증권')
+                self.assertEqual((report['status'], report['failed_sources'], source['status'],
+                                  source['attempts'], source['error_type']),
+                                 ('degraded', 1, 'error', 3, 'ConnectTimeout'))
+            finally:
+                os.chdir(old)
 
     def test_nh_complete_chain_bundle_keeps_verified_notice_parsing(self):
         state = {}

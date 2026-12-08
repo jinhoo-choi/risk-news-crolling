@@ -267,12 +267,14 @@ def crawl_broker(broker: dict, status=None) -> list:
         status = {}
     status.update(company=company, url=url, status="error", count=0, retained_count=0, http_status=None)
     try:
-        attempts = 2 if broker["type"] == "shinhan" else 1
+        kind = broker["type"]
+        attempts = 3 if kind == "kb" else (2 if kind == "shinhan" else 1)
         for attempt in range(attempts):
             status["attempts"] = attempt + 1
             try:
                 options = {"headers": HEADERS,
-                           "timeout": (5, 15) if broker["type"] == "shinhan" else 10}
+                           "timeout": (20, 10) if kind == "kb" else
+                                      ((5, 15) if kind == "shinhan" else 10)}
                 context = _nh_ca_bundle() if broker["type"] == "nhqv" else nullcontext(None)
                 with context as nh_ca:
                     if nh_ca is not None:
@@ -282,10 +284,13 @@ def crawl_broker(broker: dict, status=None) -> list:
             except requests.exceptions.SSLError:
                 raise
             except (requests.ConnectionError, requests.Timeout):
-                # 공개 GET의 일시 연결/읽기 오류만 1회 재시도. HTTP/파싱 오류는 재시도하지 않는다.
+                # 공개 GET의 연결/읽기 오류만 제한적으로 재시도한다.
+                # KB: 연결 20초, 읽기 10초, 최대 3회(1/2초 백오프).
+                # 신한의 기존 2회/1초 정책과 다른 소스는 그대로 유지한다.
+                # HTTP/파싱/TLS 오류는 재시도하지 않는다.
                 if attempt + 1 == attempts:
                     raise
-                time.sleep(1)
+                time.sleep(2 ** attempt if kind == "kb" else 1)
         status.update(http_status=res.status_code, response_url=res.url)
         if broker["type"] == "samsung" and res.status_code == 410:
             reason = "HTTP 410 Gone — 삼성증권 공지 페이지 폐기(수집 제외)"
