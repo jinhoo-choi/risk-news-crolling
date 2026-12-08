@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -325,7 +326,7 @@ class BrokerNoticeTests(unittest.TestCase):
                 with patch.object(b.requests, 'get', side_effect=get), \
                      patch.object(b, 'parse_notices', return_value=[{'title': '일반 이벤트'}]), \
                      patch.object(b.time, 'sleep'), patch.dict(os.environ, {'GITHUB_STEP_SUMMARY': ''}):
-                    self.assertEqual(b.main(), 1)
+                    self.assertEqual(b.main(), 0)
                 self.assertEqual(failed_path.read_bytes(), before)
                 with open('data/KB증권.csv', encoding='utf-8-sig') as f:
                     self.assertEqual(list(csv.DictReader(f)), [])
@@ -415,7 +416,7 @@ class BrokerNoticeTests(unittest.TestCase):
 
     def test_four_404s_are_degraded_after_all_seven_attempts(self):
         rc, report, summary, saved = self.run_main({'miraeasset', 'samsung', 'nhqv', 'toss'})
-        self.assertEqual((rc, report['status'], report['failed_sources'], report['total_sources']), (1, 'degraded', 4, 7))
+        self.assertEqual((rc, report['status'], report['failed_sources'], report['total_sources']), (0, 'degraded', 4, 7))
         self.assertEqual(len(report['sources']), 7)
         self.assertIn('degraded', summary)
         self.assertIn('404', summary)
@@ -466,19 +467,101 @@ class BrokerNoticeTests(unittest.TestCase):
                 with self.subTest(kind=kind, code=code):
                     rc, report, _, saved = self.run_main({kind}, error_status=code)
                     self.assertEqual((rc, report['status'], report['failed_sources'], saved),
-                                     (1, 'degraded', 1, 6))
+                                     (0, 'degraded', 1, 6))
                     source = next(s for s in report['sources'] if s['company'] == self.brokers[kind]['company'])
                     self.assertEqual((source['status'], source['http_status']), ('error', code))
 
     def test_single_failure_preserves_successful_sources(self):
         rc, report, _, saved = self.run_main({'miraeasset'})
-        self.assertEqual((rc, report['failed_sources'], saved), (1, 1, 6))
+        self.assertEqual((rc, report['failed_sources'], saved), (0, 1, 6))
 
     def test_shinhan_failure_is_degraded_without_saving_failed_source(self):
         rc, report, _, saved = self.run_main({'shinhan'})
         self.assertEqual((rc, report['status'], report['failed_sources'], saved),
-                         (1, 'degraded', 1, 6))
+                         (0, 'degraded', 1, 6))
         self.assertEqual(report['sources'][4]['status'], 'error')
+
+    def test_cli_source_failures_warn_and_exit_zero(self):
+        # Execute the production __main__ entry point in a separate process.
+        # Real CSV/status/Summary writes stay in a temporary directory; every
+        # HTTP request is a fixture or failure and network/SMTP are forbidden.
+        script = r'''
+import json, os, runpy, socket, smtplib, sys
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+import broker_notices as notices
+from test_broker_notices import response
+failures = json.loads(sys.argv[2])
+def get(url, **kwargs):
+    assert kwargs.get('verify') is not False
+    kind = next(b['type'] for b in notices.BROKERS if b['url'] == url)
+    failure = failures.get(kind)
+    if failure == 'SSLError':
+        raise notices.requests.exceptions.SSLError('certificate verify failed')
+    if failure == 'ConnectTimeout':
+        raise notices.requests.exceptions.ConnectTimeout('connect timeout=10')
+    if failure == 'HTTPError':
+        return response(kind, status=503, body='unavailable')
+    if kind in ('kb', 'kiwoom'):
+        return response(kind, body='<tbody></tbody>')
+    return response(kind)
+def forbidden(*args, **kwargs):
+    raise AssertionError('External network/SMTP forbidden')
+with patch('requests.get', side_effect=get), patch('time.sleep'), \
+     patch.object(socket.socket, 'connect', forbidden), \
+     patch.object(smtplib, 'SMTP', forbidden), \
+     patch.object(smtplib, 'SMTP_SSL', forbidden):
+    runpy.run_path(notices.__file__, run_name='__main__')
+'''
+        scenarios = [
+            {'nhqv': 'SSLError'},
+            {'kb': 'ConnectTimeout'},
+            {'nhqv': 'SSLError', 'kb': 'ConnectTimeout'},
+            {kind: 'HTTPError' for kind in self.brokers},
+        ]
+        for failures in scenarios:
+            with self.subTest(failures=failures), tempfile.TemporaryDirectory() as tmp:
+                data = Path(tmp) / 'data'
+                data.mkdir()
+                original = b'failed source history must remain unchanged\n'
+                for kind in failures:
+                    (data / (self.brokers[kind]['company'] + '.csv')).write_bytes(original)
+                summary = Path(tmp) / 'summary.md'
+                env = dict(os.environ, GITHUB_STEP_SUMMARY=str(summary))
+                result = subprocess.run(
+                    [sys.executable, '-c', script, str(Path(b.__file__).parent), json.dumps(failures)],
+                    cwd=tmp, env=env, capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                report = json.loads((Path(tmp) / 'broker_notices_status.json').read_text())
+                self.assertEqual((report['status'], report['failed_sources'], report['total_sources']),
+                                 ('degraded', len(failures), 7))
+                self.assertEqual(len(report['sources']), 7)
+                for kind, broker in self.brokers.items():
+                    source = next(s for s in report['sources'] if s['company'] == broker['company'])
+                    history = data / (broker['company'] + '.csv')
+                    if kind in failures:
+                        self.assertEqual((source['status'], source['error_type']),
+                                         ('error', failures[kind]))
+                        self.assertEqual(history.read_bytes(), original)
+                    else:
+                        self.assertIn(source['status'], ('ok', 'empty'))
+                        self.assertEqual(history.exists(), source['retained_count'] > 0)
+                self.assertIn('::warning::', result.stdout)
+                self.assertNotIn('::error::', result.stdout)
+                self.assertIn(f"degraded ({len(failures)}/7 소스 실패)", summary.read_text())
+
+    def test_notice_workflow_stays_independent_and_preserves_observability(self):
+        workflow = (Path(b.__file__).parent / '.github/workflows/news_monitor.yml').read_text()
+        notices, core = workflow.split('  crawl-and-notify:', 1)
+        self.assertNotRegex(core, r'(?m)^\s+needs:')
+        self.assertIn('group: risk-broker-notices', notices)
+        self.assertIn('group: risk-monitor', core)
+        self.assertIn('run: python broker_notices.py', notices)
+        self.assertIn('path: broker_notices_status.json', notices)
+        self.assertIn('retention-days: 7', notices)
+        self.assertIn('if: always()\n        uses: actions/upload-artifact@v4', notices)
+        self.assertIn('git add data/*.csv', notices)
+        self.assertIn('if: always()  # 일부 소스 실패 시에도 정상 수집분은 보존', notices)
 
     def test_shinhan_public_board_links_encoding_and_pinned_dedup(self):
         items = b.parse_notices(response('shinhan'), self.brokers['shinhan'])
