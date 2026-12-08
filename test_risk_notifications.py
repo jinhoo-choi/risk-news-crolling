@@ -65,6 +65,13 @@ class ReviewNotifications(unittest.TestCase):
     run_consume = fixtures.NativeContinuity.run_consume
     ack = fixtures.NativeContinuity.ack
 
+    def ack_warning(self, queue, smtp):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.ack(queue, smtp)
+        self.assertIn('::warning::발송 후 담당자 운영 알림 미확인', output.getvalue())
+        self.assertTrue(queue.data['jobs/test.json']['ack'])
+
     def delivered(self):
         queue, smtp = self.mixed(), fixtures.native_fixtures.SMTP()
         self.run_consume(queue, smtp)
@@ -156,8 +163,7 @@ class ReviewNotifications(unittest.TestCase):
         self.assertIn('24시간 이상', rows[1])
         # Even a failed owner-only grouped notice retains both uncertain reservations.
         failed = fixtures.native_fixtures.SMTP(fail_at=1)
-        with self.assertRaisesRegex(RuntimeError, '운영 알림 SMTP'):
-            self.ack(queue, failed)
+        self.ack_warning(queue, failed)
         self.assertTrue(queue.data['jobs/test.json']['ack'])
         notices = [v for p, v in queue.data.items() if p.startswith('notifications/')]
         self.assertEqual(len(notices), 2)
@@ -318,11 +324,20 @@ class ReviewNotifications(unittest.TestCase):
         self.assertEqual(queue.data['jobs/test.json']['status'], 'delivery_complete')
         self.assertEqual(len(smtp.calls), 3)
 
+    def test_durable_ack_write_failure_still_blocks_and_never_notifies(self):
+        queue, smtp = self.delivered()
+        with patch.object(queue, 'put', side_effect=RuntimeError('ACK storage unavailable')), \
+                patch.object(bridge, 'notify_reviews') as notify, \
+                self.assertRaisesRegex(RuntimeError, 'ACK storage unavailable'):
+            self.ack(queue, smtp)
+        notify.assert_not_called()
+        self.assertEqual(queue.data['jobs/test.json']['status'], 'delivery_complete')
+        self.assertEqual(len(smtp.calls), 3)
+
     def test_uncertain_notice_is_not_resent_and_never_reverts_completed_delivery(self):
         queue, smtp = self.delivered()
         failed_notice = fixtures.native_fixtures.SMTP(fail_at=1)
-        with self.assertRaisesRegex(RuntimeError, '운영 알림 SMTP'):
-            self.ack(queue, failed_notice)
+        self.ack_warning(queue, failed_notice)
         job = queue.data['jobs/test.json']
         self.assertEqual(job['status'], 'completed')
         self.assertTrue(job['ack'] and job['history_saved'])
@@ -339,8 +354,8 @@ class ReviewNotifications(unittest.TestCase):
             if any(p.startswith('notifications/') for p in values):
                 raise RuntimeError('notification queue offline')
             return put_many(values, expected)
-        with patch.object(queue, 'put_many', fail), self.assertRaisesRegex(RuntimeError, 'queue offline'):
-            self.ack(queue, smtp)
+        with patch.object(queue, 'put_many', fail):
+            self.ack_warning(queue, smtp)
         self.assertEqual(len(smtp.calls), 3)
         self.assertEqual(queue.data['jobs/test.json']['status'], 'completed')
 
@@ -352,8 +367,8 @@ class ReviewNotifications(unittest.TestCase):
             if path.startswith('notifications/') and value:
                 value['attempt_id'] = 'other-worker'
             return value, sha
-        with patch.object(queue, 'get', changed), self.assertRaisesRegex(RuntimeError, '선기록 불일치'):
-            self.ack(queue, smtp)
+        with patch.object(queue, 'get', changed):
+            self.ack_warning(queue, smtp)
         self.assertEqual(len(smtp.calls), 3)
 
     def test_verified_commit_readback_remains_required_but_diagnostic_save_does_not_block(self):
@@ -452,9 +467,8 @@ class ReviewNotifications(unittest.TestCase):
                         calls.append(1)
                         return commit
                     return value
-                with patch.object(queue, 'put_many', unconfirmed), \
-                     self.assertRaisesRegex(RuntimeError, 'commit 미확인'):
-                    self.ack(queue, smtp)
+                with patch.object(queue, 'put_many', unconfirmed):
+                    self.ack_warning(queue, smtp)
                 self.assertEqual(calls, [1])
                 self.assertEqual(len(smtp.calls), 3)
                 self.assertTrue(queue.data['jobs/test.json']['ack'])
@@ -476,14 +490,14 @@ class ReviewNotifications(unittest.TestCase):
                         if fault == 'wrong_sha': return value, '0'*40
                         value['attempt_id'] = 'other-worker'
                     return value, sha
-                with patch.object(queue, 'get', broken), patch.object(bridge, 'record_error') as audit, \
-                     self.assertRaises(RuntimeError):
-                    self.ack(queue, smtp)
+                with patch.object(queue, 'get', broken), patch.object(bridge, 'record_error') as audit:
+                    self.ack_warning(queue, smtp)
                 self.assertEqual(len(smtp.calls), 3)
                 self.assertTrue(queue.data['jobs/test.json']['ack'])
-                self.assertEqual(audit.call_args.args[0], 'owner_notification')
-                self.assertEqual(audit.call_args.args[2], 'review_reservation_readback_failed')
-                facts = audit.call_args.kwargs
+                event = next(c for c in audit.call_args_list if c.args[2] == 'review_reservation_readback_failed')
+                self.assertEqual(event.args[0], 'owner_notification')
+                self.assertTrue(any(c.args[2] == 'post_ack_notification_failed' for c in audit.call_args_list))
+                facts = event.kwargs
                 self.assertEqual(facts['reservation_commit'], facts['read_ref'])
                 self.assertRegex(facts['expected_blob_sha'], r'^[0-9a-f]{40}$')
                 Path('seen_news.json').write_bytes(self.before)
@@ -495,8 +509,8 @@ class ReviewNotifications(unittest.TestCase):
             if any(p.startswith('notifications/') and v['status'] == 'accepted' for p, v in values.items()):
                 raise RuntimeError('notice receipt offline')
             return put_many(values, expected)
-        with patch.object(queue, 'put_many', fail), self.assertRaisesRegex(RuntimeError, 'receipt offline'):
-            self.ack(queue, smtp)
+        with patch.object(queue, 'put_many', fail):
+            self.ack_warning(queue, smtp)
         self.assertEqual(len(smtp.calls), 4)
         self.run_consume(queue, smtp)
         self.assertEqual(len(smtp.calls), 4)
@@ -522,8 +536,8 @@ class ReviewNotifications(unittest.TestCase):
 
     def test_no_credentials_does_not_mark_notified_and_next_attempt_can_notify(self):
         queue, smtp = self.delivered()
-        with patch.dict(os.environ, {'EMAIL_PASSWORD': ''}), self.assertRaisesRegex(RuntimeError, 'SMTP 설정 누락'):
-            self.ack(queue, smtp)
+        with patch.dict(os.environ, {'EMAIL_PASSWORD': ''}):
+            self.ack_warning(queue, smtp)
         self.assertEqual(len(smtp.calls), 3)
         self.assertFalse(any(p.startswith('notifications/') for p in queue.data))
         self.run_consume(queue, smtp)

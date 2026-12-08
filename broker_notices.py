@@ -307,7 +307,7 @@ def crawl_broker(broker: dict, status=None) -> list:
         return items
     except Exception as e:
         status.update(error_type=type(e).__name__, error=str(e))
-        print(f"  [{company}] 크롤링 실패: {e}")
+        print(f"::warning::[{company}] 공지 수집 실패 — 해당 소스 건너뜀: {e}")
         return []
 
 
@@ -392,8 +392,10 @@ def main():
             f.write("\n".join(summary) + "\n")
     print(f"경쟁사 공지 크롤링 완료: {state} ({failed}/{len(statuses)} 소스 실패)")
     if failed:
-        print(f"::error::경쟁사 공지 degraded — {failed}개 소스 실패")
-    return 1 if failed else 0
+        print(f"::warning::경쟁사 공지 degraded — {failed}개 소스 실패 (정규 뉴스 작업과 무관)")
+    # Source health remains degraded/error in JSON and Summary, even when all
+    # sources fail. Supplementary notice failures must not fail the workflow.
+    return 0
 
 
 if __name__ == "__main__":
