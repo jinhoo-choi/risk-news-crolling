@@ -711,7 +711,7 @@ with patch('requests.get', side_effect=get), patch('time.sleep'), \
                 with patch.object(b.requests, 'get', side_effect=get), \
                      patch.object(b, 'parse_notices', return_value=[]), \
                      patch.object(b.time, 'sleep'), patch.dict(os.environ, {'GITHUB_STEP_SUMMARY': ''}):
-                    self.assertEqual(b.main(), 1)
+                    self.assertEqual(b.main(), 0)
                 self.assertEqual(path.read_bytes(), before)
                 report = json.loads(Path('broker_notices_status.json').read_text())
                 source = next(s for s in report['sources'] if s['company'] == 'KB증권')

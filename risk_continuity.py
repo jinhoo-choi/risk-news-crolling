@@ -321,8 +321,11 @@ def delivery_verdicts(job, result, excluded_ids=()):
                 verdicts[aid] = None
         for article in job['input']['items']:
             aid = article['article_id']
-            if (article.get('_review_replay') and verdicts[aid] is True
-                    and review_age(article, now()) != 'eligible'):
+            replay = article.get('_review_replay')
+            invalid_at_collection = not replay and article.get('_publication_unconfirmed')
+            if ((replay or job.get('review_evidence_version') == 1)
+                    and verdicts[aid] is True
+                    and (invalid_at_collection or review_age(article, now()) != 'eligible')):
                 verdicts[aid] = None  # Aging during analysis must not reopen eligibility.
     for aid in job.get('_validation_holds', {}):
         verdicts[aid] = None

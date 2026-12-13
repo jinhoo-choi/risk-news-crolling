@@ -47,6 +47,34 @@ class Exposure(unittest.TestCase):
         self.assertTrue(scope['has_strong_caution'])
         self.assertFalse(scope['self_only'])
 
+    def test_undated_foreign_quote_cannot_open_group_delivery(self):
+        from types import SimpleNamespace
+        import sys
+        from unittest.mock import Mock
+        exp = {'엔비디아': [row('엔비디아', 'NVDA', '해외주식', bank='1000')]}
+        article = dict(title='엔비디아 실적 쇼크·가이던스 하향', entity='엔비디아',
+                       entities=['엔비디아'], grade='주의', event_type='기타리스크',
+                       _ai_confidence=0.71, customer_notice=None)
+        ticker = Mock()
+        ticker.return_value.fast_info = {'previousClose': 100, 'lastPrice': 80}
+        ticker.return_value.history.return_value = None
+        with patch.dict(sys.modules, yfinance=SimpleNamespace(Ticker=ticker)), \
+             patch.object(bot, 'build_price_alert_section', lambda *args: ''), \
+             redirect_stdout(io.StringIO()):
+            rows = bot.regrade_by_score([article], exp)
+            scope = bot.decide_send_scope(rows, exp)
+        ticker.return_value.history.assert_called_once()
+        self.assertEqual(rows[0]['_ai_confidence'], 0.71)
+        self.assertTrue(scope['self_only'])
+
+    def test_held_foreign_events_reach_body_review(self):
+        for title, issuer in [('엔비디아, 미국 파산법 11장 신청', '엔비디아'),
+                              ('테슬라 하루 8% 급락…중복상장설에 발목 잡혔나', '테슬라')]:
+            with self.subTest(title=title):
+                self.assertTrue(bot.is_hard_excluded(title)[0])
+                self.assertFalse(bot.is_hard_excluded(title, held_overseas={issuer})[0])
+        self.assertTrue(bot.is_hard_excluded('테슬라 중복상장설', held_overseas={'테슬라'})[0])
+
     def test_market_statistics_without_issuer_omit_exposure_card(self):
         for entity in ("", [], ["", " "]):
             with self.subTest(entity=entity), patch.object(bot, "find_exposure",

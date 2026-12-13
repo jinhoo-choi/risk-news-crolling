@@ -140,6 +140,7 @@ def _esc(v) -> str:
     return _html_escape(v)
 from bs4 import BeautifulSoup
 import smtplib
+import ssl
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 import json
@@ -240,7 +241,7 @@ NAVER_CLIENT_ID   = os.environ["NAVER_CLIENT_ID"]
 NAVER_CLIENT_SECRET = os.environ["NAVER_CLIENT_SECRET"]
 
 # Search coverage is separate from the existing relevance/grade/delivery rules.
-from risk_search_keywords import COMMON_KEYWORDS, OVERSEAS_KEYWORDS, portfolio_keywords
+from risk_search_keywords import COMMON_KEYWORDS, OVERSEAS_KEYWORDS, portfolio_keywords, held_overseas_names
 KEYWORDS = list(COMMON_KEYWORDS)
 MAX_NEWS_PER_KEYWORD = 300   # 네이버 API 페이지 제한 (100건×3페이지)
 USER_AGENTS = [
@@ -367,38 +368,9 @@ def get_media_boost(url: str) -> float:
             return boost
     return 0.0
 
-def get_price_change(entity: str) -> float | None:
-    """해외주식 당일 등락률 조회 (yfinance) — 실패 시 None 반환
-    entity: 한글 종목명 (내부적으로 티커로 역변환)
-    반환: 등락률 (예: -12.6) 또는 None
-    """
-    try:
-        import yfinance as yf
-        # 한글명 → 티커 역변환
-        ticker = NAME_TO_TICKER.get(entity)
-        if not ticker:
-            # TICKER_MAP_RUNTIME 역방향 조회
-            for t, n in TICKER_MAP_RUNTIME.items():
-                if n == entity:
-                    ticker = t
-                    break
-        if not ticker:
-            return None
-        fi = yf.Ticker(ticker).fast_info
-        # fast_info는 yfinance 버전에 따라 dict 또는 object — 양쪽 호환
-        def _fi_get(key_attr, key_dict):
-            v = getattr(fi, key_attr, None)
-            if v is None and isinstance(fi, dict):
-                v = fi.get(key_dict)
-            return v
-        # 당일 등락률: (현재가 - 전일종가) / 전일종가 * 100
-        prev = _fi_get("previous_close", "previousClose")
-        curr = _fi_get("last_price", "lastPrice")
-        if prev and curr and prev > 0:
-            return round((curr - prev) / prev * 100, 2)
-    except Exception:
-        pass
-    return None
+def get_price_change(entity, exposure_data=None):
+    """Use the same dated, symbol-verified quote as the risk report."""
+    return get_entity_price_drop(entity, exposure_data or {})
 
 
 def get_entity_price_drop(entity: str, exposure_data: dict) -> float | None:
@@ -2515,7 +2487,24 @@ _CONFIRMED_EVT_RE = re.compile(
     r'반대매매|강제\s*청산|쇼크|적발|기소|구속|제재|과징금|장애|의견\s*거절|'
     r'중처법|중대재해|사고|사망|수사|압수수색|고발|리콜')
 
-def is_hard_excluded(title: str, desc: str = "", url: str = "", reference_watch=False) -> tuple:
+def _held_overseas_event(title, held_overseas):
+    # Only send candidate events onward for article-level verification.
+    # Require the held issuer and event in the same headline clause.
+    for clause in re.split(r"[…;!?]", title):
+        filing = re.search(r"(?:파산법\s*11장|챕터\s*11|파산보호|파산절차).{0,10}신청", clause)
+        decline = re.search(r"(?:하루|당일|전\s*거래일|장중|마감|이날).{0,16}?(\d+(?:\.\d+)?)%\s*(?:급락|하락|폭락)", clause)
+        if not (filing or decline and float(decline[1]) >= 5):
+            continue
+        if re.search(r"가능성|전망|예상|신청설|검토|우려", clause):
+            continue
+        if any(re.search(r"(?<![A-Za-z0-9가-힣])" + re.escape(name)
+                         + r"(?:은|는|이|가|의|도)?(?![A-Za-z0-9가-힣])", clause, re.I) for name in held_overseas):
+            return True
+
+    return False
+
+
+def is_hard_excluded(title: str, desc: str = "", url: str = "", reference_watch=False, held_overseas=()) -> tuple:
     """하드 제외 패턴 매칭 — (excluded: bool, reason: str) 반환
 
     ┌─ 판정 순서 (이 순서가 곧 우선순위이며, 바꾸면 규칙이 무력화된다) ─┐
@@ -2604,11 +2593,12 @@ def is_hard_excluded(title: str, desc: str = "", url: str = "", reference_watch=
     #   9/28 21시 "신라에스지, '이전상장 1호' 될까" 주의 — 모두 AI 판정 통과.
     # 확정 사건 표지(_CONFIRMED_EVT_RE)가 있으면 질문형이어도 통과시킨다
     # ("관리종목 지정 임박…타개법은", "실적 쇼크…버블 꺼지나" 등 미탐 방지).
-    if (_RUMOR_RE.search(title) and not _kw_hit(title, ("조회공시", "공시 요구"))):
+    held_event = _held_overseas_event(title, held_overseas)
+    if (not held_event and _RUMOR_RE.search(title) and not _kw_hit(title, ("조회공시", "공시 요구"))):
         return True, "풍문·루머(○○설)"
     _t_end = re.sub(r'[\s\'"‘’“”…·.,!]+$', '', title)
     if ((_QUESTION_END_RE.search(_t_end) or _OUTLOOK_TOPIC_RE.search(title))
-            and not _CONFIRMED_EVT_RE.search(title)):
+            and not held_event and not _CONFIRMED_EVT_RE.search(title)):
         return True, "질문형·전망형 제목(확정 사건 없음)"
 
     # 적대적 M&A·경영권 분쟁은 실질 리스크 — 기존 '매수'(응원매수용) 등
@@ -2669,7 +2659,7 @@ def is_hard_excluded(title: str, desc: str = "", url: str = "", reference_watch=
     if (_kw_hit(title, _FOREIGN_BANKRUPTCY_KW)
             or (_kw_hit(title, _FOREIGN_REGION_KW)
                 and _kw_hit(title, _INDUSTRY_OUTLOOK_KW))):
-        if not _kw_hit(title, ("국내", "코스피", "코스닥", "상장사", "수출",
+        if not held_event and not _kw_hit(title, ("국내", "코스피", "코스닥", "상장사", "수출",
                                 "국내 증시", "한국")):
             return True, "해외 비상장·해외 산업 파산"
 
@@ -3870,7 +3860,7 @@ def regrade_by_score(articles: list, exposure_data: dict = None, now=None) -> li
         exp_rows = find_exposure(entity, exposure_data or {})
         if not any(r.get("종목유형","") in ("해외주식","해외대출") for r in exp_rows):
             continue
-        change = get_price_change(entity)
+        change = get_price_change(entity, exposure_data)
         if change is None:
             continue
         a["_price_change"] = change
@@ -5605,7 +5595,7 @@ def send_email_error(error_msg: str, trace: str, *, operational: bool = False):
 
     msg = _build_msg(f"❗ [리스크봇 {kind}] {now_str} 기준 — {title}", html_body, receiver)
     try:
-        with smtplib.SMTP_SSL("smtp.gmail.com", 465) as server:
+        with smtplib.SMTP_SSL("smtp.gmail.com", 465, context=ssl.create_default_context()) as server:
             server.ehlo()
             server.login(EMAIL_SENDER, EMAIL_PASSWORD)
             refused = server.sendmail(EMAIL_SENDER, [receiver], msg.as_string())
@@ -5625,7 +5615,7 @@ def send_email_no_result(subject: str, html_body: str):
     receiver = ERROR_EMAIL
     msg = _build_msg(subject, html_body, receiver)
     try:
-        with smtplib.SMTP_SSL("smtp.gmail.com", 465) as server:
+        with smtplib.SMTP_SSL("smtp.gmail.com", 465, context=ssl.create_default_context()) as server:
             server.ehlo()
             server.login(EMAIL_SENDER, EMAIL_PASSWORD)
             refused = server.sendmail(EMAIL_SENDER, [receiver], msg.as_string())
@@ -5651,7 +5641,7 @@ def _notify_partial_failure(subject: str, refused: dict, total: int):
         ERROR_EMAIL,
     )
     try:
-        with smtplib.SMTP_SSL("smtp.gmail.com", 465) as server:
+        with smtplib.SMTP_SSL("smtp.gmail.com", 465, context=ssl.create_default_context()) as server:
             server.ehlo()
             server.login(EMAIL_SENDER, EMAIL_PASSWORD)
             server.sendmail(EMAIL_SENDER, [ERROR_EMAIL], _warn.as_string())
@@ -5700,7 +5690,7 @@ def send_email(subject: str, html_body: str, self_only: bool = False, *, include
             break
         still_pending = []
         try:
-            with smtplib.SMTP_SSL("smtp.gmail.com", 465) as server:
+            with smtplib.SMTP_SSL("smtp.gmail.com", 465, context=ssl.create_default_context()) as server:
                 server.ehlo()
                 server.login(EMAIL_SENDER, EMAIL_PASSWORD)
                 for addr in pending:
@@ -5841,9 +5831,10 @@ def main():
     before_hard = len(raw_articles)
     hard_excluded_articles = []
     raw_articles_kept      = []
+    held_overseas = held_overseas_names(exposure_data)
     for _a in raw_articles:
         _excl, _reason = is_hard_excluded(_a.get("title",""), _a.get("desc",""), _a.get("url",""),
-                                        RISK_PROVIDER is not None and RISK_PROVIDER.job.get('reference_watch_version') == 1)
+                                        RISK_PROVIDER is not None and RISK_PROVIDER.job.get('reference_watch_version') == 1, held_overseas)
         if _excl:
             _a["_excl_reason"] = _reason
             hard_excluded_articles.append(_a)
