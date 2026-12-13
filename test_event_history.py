@@ -367,8 +367,12 @@ class PersistenceTests(unittest.TestCase):
                 self.assertEqual(bool(saved[0][0][1]), not self_only)
 
     def test_smtp_partial_success_is_explicit(self):
+        test = self
         class SMTP:
-            def __init__(self, *a): pass
+            def __init__(self, *a, context):
+                import ssl
+                test.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+                test.assertTrue(context.check_hostname)
             def __enter__(self): return self
             def __exit__(self, *a): return False
             def ehlo(self): pass

@@ -10,6 +10,7 @@ import io
 import json
 import os
 import smtplib
+import ssl
 from datetime import datetime, timezone
 from email import message_from_string
 from email.utils import getaddresses
@@ -179,7 +180,7 @@ class OwnerSMTP:
     def factory(self, host, port, **kwargs):
         if (host, port) != ('smtp.gmail.com', 465) or self.attempts:
             raise RuntimeError('허용되지 않은 SMTP 연결 또는 DATA 재시도')
-        server = self.real(host, port, timeout=30)
+        server = self.real(host, port, timeout=30, context=ssl.create_default_context())
         outer = self
 
         class Session:

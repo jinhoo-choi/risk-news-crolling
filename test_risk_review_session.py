@@ -117,6 +117,41 @@ class Sessions(unittest.TestCase):
         self.assertTrue(smtp.calls)
         self.assertFalse(self.q.data['jobs/test.json']['deferred_ids'])
 
+    def test_optional_number_is_removed_before_native_delivery(self):
+        self.j['caution_care_version'] = 1
+        self.answer['analyses']['one'].update(action='', customer_notice=None)
+        begin(self.q, 'test', 'owner', MAIN, 'automation')
+        save_checkpoint(self.q, 'test', 'owner', self.checkpoint())
+        bad = '보유 987654321억원의 계좌 공시를 확인하세요.'
+        owner = save_checkpoint(self.q, 'test', 'owner', self.narrative_checkpoint({
+            'one': {'action': bad, 'customer_notice': None}}))
+        self.assertEqual(owner['validation_summary']['omitted_fields']['one'], ['action'])
+        finalize(self.q, 'test', 'owner')
+        smtp = SMTP()
+        self.consume(smtp)
+        self.assertEqual(len(smtp.calls), 3)
+        self.assertNotIn('987654321', str(self.q.data['outbox/test.json']))
+        self.assertFalse(self.q.data['jobs/test.json']['deferred_ids'])
+
+    def check_invalid_publication(self, date):
+        for group in ('items', 'raw_articles'):
+            item = self.j['input'][group][1]
+            item.update(published_at=date, pubDate=date)
+        self.j['input_hash'] = self.answer['input_hash'] = digest(self.j['input'])
+        self.publish()
+        smtp = SMTP()
+        self.consume(smtp)
+        self.assertEqual(self.q.data['jobs/test.json']['deferred_ids'], ['held'])
+        self.assertNotIn('example.invalid/held', Path('seen_news.json').read_text())
+        self.assertEqual(len(smtp.calls), 3)
+
+    def test_malformed_publication_holds_only_bad_article(self):
+        self.check_invalid_publication('not-a-date')
+
+    def test_future_publication_holds_only_bad_article(self):
+        from datetime import timedelta
+        self.check_invalid_publication((now() + timedelta(days=1)).isoformat())
+
     def test_narrative_draft_cli_does_not_publish_or_require_final_writing(self):
         import tempfile
         self.j['caution_care_version']=1

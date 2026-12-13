@@ -1,5 +1,6 @@
 """Bounded news searches; query selection never decides relevance or delivery."""
 import math
+import re
 
 
 COMMON_KEYWORDS = [
@@ -26,13 +27,7 @@ OVERSEAS_KEYWORDS = [
 ]
 
 
-def portfolio_keywords(exposure_data, ticker_names, top_n=10):
-    """Use only held overseas positions and local names; at most 30 extra queries.
-
-    Aggregate existing channel/asset rows before ranking. Unknown issuer names
-    keep their exact ticker: building a search must not call a naming API.
-    """
-    limit = min(10, max(0, int(top_n)))
+def held_overseas_balances(exposure_data, ticker_names):
     balances = {}
     for key, rows in (exposure_data or {}).items():
         name = str(ticker_names.get(key, key)).strip()
@@ -47,6 +42,26 @@ def portfolio_keywords(exposure_data, ticker_names, top_n=10):
                 continue
             if math.isfinite(balance) and balance > 0:
                 balances[name] = balances.get(name, 0) + balance
+    return balances
+
+
+def held_overseas_names(exposure_data):
+    """CSV loader normalizes issuer names. Accept the held ticker in headlines too."""
+    names = set(held_overseas_balances(exposure_data, {}))
+    tickers = {str(row.get('종목코드') or '').strip().upper()
+               for name in names for row in exposure_data[name]
+               if row.get('종목유형') in ('해외주식', '해외대출', '해외담보')}
+    return names | {ticker for ticker in tickers if re.fullmatch(r'[A-Z]{1,5}([./-][A-Z])?', ticker)}
+
+
+def portfolio_keywords(exposure_data, ticker_names, top_n=10):
+    """Use only held overseas positions and local names; at most 30 extra queries.
+
+    Aggregate existing channel/asset rows before ranking. Unknown issuer names
+    keep their exact ticker: building a search must not call a naming API.
+    """
+    limit = min(10, max(0, int(top_n)))
+    balances = held_overseas_balances(exposure_data, ticker_names)
     selected = sorted(balances, key=lambda name: (-balances[name], name))[:limit]
     queries = []
     for name in selected:

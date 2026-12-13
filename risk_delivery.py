@@ -2,6 +2,7 @@
 import hashlib
 import re
 import smtplib
+import ssl
 import sys
 import uuid
 from datetime import datetime, timedelta
@@ -218,7 +219,7 @@ class Delivery:
                 return dict(state='rejected', stage=stage, code=code, **({'reason': reason} if reason else {}))
             try:
                 try:
-                    server = self.real_smtp('smtp.gmail.com', 465, timeout=30)
+                    server = self.real_smtp('smtp.gmail.com', 465, timeout=30, context=ssl.create_default_context())
                     stage = 'ehlo'
                     greeting = server.ehlo()
                     if isinstance(greeting, tuple) and greeting[0] != 250:
@@ -310,7 +311,7 @@ class Delivery:
         if (host, port) != ('smtp.gmail.com', 465):
             raise RuntimeError('허용하지 않은 SMTP 서버')
         checkpoint('smtp_connect')
-        server = self.real_smtp(host, port, timeout=30)
+        server = self.real_smtp(host, port, timeout=30, context=ssl.create_default_context())
         guard = self
         class Session:
             def __enter__(self):

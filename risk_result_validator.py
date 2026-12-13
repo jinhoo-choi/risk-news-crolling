@@ -160,8 +160,14 @@ def _validate_body(key, verdict, job, bodies, rechecks):
         raise ValueError('대체 본문의 독립 출처 검수 미구현 — 발송 보류')
 
 
-def _validate_analysis(analysis, article, body, job):
+def _validate_analysis(analysis, article, body, job, omitted=None):
     segments = {'title': article['title'], 'description': article['description'], 'body': body['body']}
+    allowed_numbers = numbers('\n'.join(segments.values()))
+    if omitted is not None:
+        for field in ('action', 'customer_notice'):
+            if numbers(analysis[field] or '') - allowed_numbers:
+                omitted.append(field)
+                analysis[field] = None if field == 'customer_notice' else ''
     if analysis['body_status'] != body['body_status'] and not (
             body['body_status'] == 'verified' and analysis['body_status'] in ('missing','unreadable')):
         raise ValueError('본문 상태 위조')
@@ -224,7 +230,6 @@ def _validate_analysis(analysis, article, body, job):
         watch = reference_kind(analysis['entity'], analysis['event_type'], analysis['judgment'], quotes)
         if watch and (analysis['base_grade'] != '참고' or analysis['customer_notice']):
             raise ValueError('접수 차질·감독 예고/개선은 참고·고객 안내 없음')
-    allowed_numbers = numbers('\n'.join(segments.values()))
     for field in ('fact_summary', 'action', 'customer_notice'):
         text = analysis[field] or ''
         if numbers(text) - allowed_numbers:
@@ -357,7 +362,11 @@ def _validate(result, job, inputs, manifest, checkpoint_only=False):
                 if streamlined and len((analysis.get('customer_notice') or '').splitlines()) > 5:
                     omissions.setdefault(key, []).append('customer_notice')
                     analysis['customer_notice'] = None
-                _validate_analysis(analysis, source[key], bodies[key], job)
+                numeric_omissions = []
+                _validate_analysis(analysis, source[key], bodies[key], job,
+                                   numeric_omissions if streamlined else None)
+                if numeric_omissions:
+                    omissions.setdefault(key, []).extend(numeric_omissions)
                 if streamlined:
                     # Use the consume guard before a bad card reaches its batch.
                     # Keep the saved judgment intact and defer only this article.

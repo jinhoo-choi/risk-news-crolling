@@ -21,6 +21,7 @@ from unittest.mock import patch
 
 from bs4 import BeautifulSoup
 
+from risk_search_keywords import held_overseas_names
 from risk_queue import Queue, JOB_ID, now, digest
 from risk_result_validator import validate, utc_time
 from risk_body_quality import body_quality
@@ -439,6 +440,7 @@ def collect(config, queue, verification=False, reviews_only=False, review_ids=No
             unique.append(article)
     instant = now()
     raw = [a for a in unique if verification or review_age(a, instant) != 'expired']
+    held_overseas = held_overseas_names(exposure)
     items = []
     by_url = {s['url']: s for s in catalog.values() if s.get('url')}
     previous_sources = dict(catalog)
@@ -446,6 +448,8 @@ def collect(config, queue, verification=False, reviews_only=False, review_ids=No
         article['article_id'] = hashlib.sha256((article['url']+'\0'+article['title']).encode()).hexdigest()[:24]
         article['description'] = article.get('desc', '')
         article['published_at'] = article.get('pubDate', '')
+        if not verification and review_age(article, instant) == 'date_unconfirmed':
+            article['_publication_unconfirmed'] = True
         previous = catalog.get(article['article_id']) or by_url.get(article['url'])
         if previous:
             previous_sources[article['article_id']] = previous
@@ -456,7 +460,7 @@ def collect(config, queue, verification=False, reviews_only=False, review_ids=No
                      or review_source(article, {})['item_hash'] == previous['item_hash'])):
             continue
         if not bot.is_hard_excluded(article['title'], article.get('desc', ''), article['url'],
-                                    not verification and rules.get('reference_watch_version') == 1)[0]:
+                                    not verification and rules.get('reference_watch_version') == 1, held_overseas)[0]:
             items.append(article)
     held_unchanged = {a['article_id'] for a in raw if a['article_id'] in previous_sources
                       and (review_age(previous_sources[a['article_id']], now()) != 'eligible' or
@@ -661,7 +665,7 @@ def consume(queue, jid, self_test=False):
         if existing.get('mode') != expected_mode:
             raise RuntimeError('종결 회차 모드 불일치')
         if not self_test:
-            notify_reviews(queue, existing)
+            notify_after_ack(queue, existing)
         print(json.dumps({'job_id': jid, 'status': existing['status'], 'noop': True,
                           'smtp_calls': 0, 'paid_ai_calls': 0}))
         return
@@ -1002,7 +1006,7 @@ def recover(queue, jid):
         if not retry_targets(small):
             raise RuntimeError('SMTP 거부 재시도 대기·상한·만료 또는 영구 거부')
     if small and small.get('status') == 'completed':
-        notify_reviews(queue, small)
+        notify_after_ack(queue, small)
         print(json.dumps({'job_id': jid, 'status': 'completed', 'noop': True, 'smtp_calls': 0, 'paid_ai_calls': 0}))
         return
     if (not small or small.get('mode') != 'production'
@@ -1094,7 +1098,7 @@ def acknowledge(queue, jid):
     else:
         queue.put('jobs/'+jid+'.json', job, sha)
     checkpoint('ack_complete')
-    notify_reviews(queue, job)
+    notify_after_ack(queue, job)
     # Cleanup follows durable ACK and the notice that reads the review records.
     if job.get('mode') == 'production' and not job.get('self_test'):
         try:
@@ -1175,6 +1179,14 @@ def review_notice_rows(records, grouping):
                 lines.append('재확인 사유: ' + record['last_review_reason'])
         rows.append('\n'.join(lines))
     return rows
+
+
+def notify_after_ack(queue, job):
+    try:
+        notify_reviews(queue, job)
+    except Exception as error:
+        record_error('owner_notification', error, 'post_ack_notification_failed')
+        print('::warning::발송 후 담당자 운영 알림 미확인 — 원본 접수·seen·ACK 유지')
 
 
 def notify_reviews(queue, job):
