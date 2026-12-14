@@ -337,16 +337,18 @@ def narrative_targets(job, result, bot):
     from pathlib import Path
     from unittest.mock import patch
     from risk_result_validator import validate
-    from risk_continuity import delivery_view
+    from risk_continuity import delivery_view, hold_ambiguous_issuers
     from risk_provider import Provider
     checked = validate(result, job, job['input'], job['body_manifest'])
-    for field, filename in (('history_hash', 'seen_news.json'), ('exposure_hash', 'exposure_data.csv')):
-        if hashlib.sha256(Path(filename).read_bytes()).hexdigest() != job['input'][field]:
+    exposure = Path('exposure_data.csv').read_bytes()
+    for field, data in (('history_hash', Path('seen_news.json').read_bytes()), ('exposure_hash', exposure)):
+        if hashlib.sha256(data).hexdigest() != job['input'][field]:
             raise ValueError('대표기사 계획의 고정 이력·잔고 해시 불일치')
     local = copy.deepcopy(job)
     local['_validation_holds'] = checked.get('held_articles', {})
     local['_validation_omissions'] = checked.get('omitted_fields', {})
     local['_unprocessed_ids'] = checked.get('unprocessed_ids', [])
+    hold_ambiguous_issuers(local, result, exposure)
     view, answers = delivery_view(local, result, set())
     provider = Provider(view, answers)
     selected = []

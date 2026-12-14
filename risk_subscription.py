@@ -34,7 +34,7 @@ from risk_shards import split_job, hydrate, chunks
 from risk_audit import checkpoint, record_error, record_errors, run_audited, observe_pending, persist_unhandled
 from risk_continuity import (review_catalog, review_source, freeze_exposure, read_exposure, pending_reviews,
                              prepare_reviews, finish_reviews, delivery_view, delivery_verdicts, read_review,
-                             review_age, prune_expired_reviews)
+                             review_age, prune_expired_reviews, hold_ambiguous_issuers)
 
 CONFIG = 'risk_subscription_config.json'
 POLICY = 'risk_policy.json'
@@ -571,6 +571,7 @@ def collect(config, queue, verification=False, reviews_only=False, review_ids=No
             job['delivery_focus_version'] = rules['delivery_focus_version']
         if rules.get('review_evidence_version') == 1:
             job['review_evidence_version'] = 1
+            job['exposure_identity_version'] = 1
         if rules.get('reference_watch_version') == 1:
             job['reference_watch_version'] = 1
         if rules.get('broker_security_version') == 1:
@@ -641,6 +642,7 @@ def verify_job(queue, jid, self_test=False):
     snapshot = read_exposure(queue, job, config)
     if job.get('continuity_version') == 1 and snapshot is None:
         raise RuntimeError('구독 연속 운영 회차 잔고 스냅샷 누락')
+    hold_ambiguous_issuers(job, result, snapshot)
     checks = [('history_hash', 'seen_news.json')]
     if snapshot is None:
         checks.append(('exposure_hash', 'exposure_data.csv'))
