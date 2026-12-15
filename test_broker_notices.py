@@ -591,6 +591,20 @@ with patch('requests.get', side_effect=get), patch('time.sleep'), \
             with self.subTest(body=body[:80]), self.assertRaises(ValueError):
                 b.parse_notices(response('shinhan', body=body), self.brokers['shinhan'])
 
+    def test_shinhan_structure_warning_distinguishes_failures_without_echoing_html(self):
+        board = '<input name="boardName" value="nNoticeCFM">'
+        table = '<table class="bbs_list_type1"></table>'
+        for body, reason in (
+            ('<html>untrusted-value</html>', 'board=missing, table=missing'),
+            (table, 'board=missing, table=ok'),
+            (board.replace('nNoticeCFM', 'untrusted-value') + table, 'board=mismatch, table=ok'),
+            (board, 'board=ok, table=missing'),
+        ):
+            with self.subTest(reason=reason):
+                with self.assertRaises(ValueError) as error:
+                    b.parse_notices(response('shinhan', body=body), self.brokers['shinhan'])
+                self.assertEqual(str(error.exception), f'신한 공지 목록 구조 불일치 ({reason})')
+
     def test_shinhan_transient_read_failures_retry_once(self):
         for error in (requests.ConnectTimeout('connect'), requests.ReadTimeout('read'),
                       requests.ConnectionError('connection reset')):
