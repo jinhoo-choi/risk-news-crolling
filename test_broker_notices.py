@@ -728,7 +728,8 @@ with patch('requests.get', side_effect=get), patch('time.sleep'), \
             bundle = Path(kwargs['verify']).read_bytes()
             roots = Path(requests.certs.where()).read_bytes()
             issuer = (Path(b.__file__).parent / 'certs/nh-globalsign-rsa-ov-2018.pem').read_bytes()
-            self.assertEqual(bundle, roots.rstrip() + b'\n' + issuer)
+            ev = (Path(b.__file__).parent / 'certs/nh-globalsign-gcc-r3-ev-2025.pem').read_bytes()
+            self.assertEqual(bundle, roots.rstrip() + b'\n' + issuer.rstrip() + b'\n' + ev)
             return response('nhqv')
         with patch.object(b.requests, 'get', side_effect=get) as call:
             items = b.crawl_broker(self.brokers['nhqv'], state)
@@ -779,6 +780,26 @@ with patch('requests.get', side_effect=get), patch('time.sleep'), \
         self.assertNotEqual(verify(['openssl', 'verify', '-attime', '1796644800',
                                    '-no-CApath', '-no-CAstore',
                                    '-CAfile', issuer]).returncode, 0)
+
+    @unittest.skipUnless(shutil.which('openssl'), 'OpenSSL CLI required for certificate fixtures')
+    def test_nh_bundle_verifies_both_server_chains(self):
+        # Public leaf from the NH read-only diagnostic run 49131043181.
+        # Use a fixed date common to both certificates' validity periods.
+        def verify(bundle, fixture, host='www.nhsec.com'):
+            return subprocess.run([
+                'openssl', 'verify', '-no-CApath', '-no-CAstore', '-attime', '1796644800',
+                '-CAfile', bundle, '-verify_hostname', host, str(FIXTURES / fixture)
+            ], capture_output=True, text=True)
+
+        ev_leaf = 'nh-leaf-20261214.pem'
+        with b._nh_ca_bundle() as bundle:
+            for fixture in ('nh-leaf-20261207.pem', ev_leaf):
+                with self.subTest(fixture=fixture):
+                    result = verify(bundle, fixture)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertNotEqual(verify(bundle, fixture, 'wrong.example').returncode, 0)
+        issuer = Path(b.__file__).parent / 'certs/nh-globalsign-gcc-r3-ev-2025.pem'
+        self.assertNotEqual(verify(str(issuer), ev_leaf).returncode, 0)
 
     def test_healthy_run_and_legacy_empty_are_distinguished(self):
         rc, report, summary, saved = self.run_main(set())
