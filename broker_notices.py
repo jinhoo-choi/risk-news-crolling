@@ -384,10 +384,11 @@ def main():
     with open("broker_notices_status.json", "w", encoding="utf-8") as f:
         json.dump(report, f, ensure_ascii=False, indent=2)
     summary = [f"### 경쟁사 공지: {state} ({failed}/{len(statuses)} 소스 실패)",
-               "| 소스 | 상태 | HTTP | 원본 | 키워드 일치 | 등록일 미확인 | 오류 |", "|---|---|---|---|---|---|---|"]
+               "| 소스 | 상태 | HTTP | 원본 | 키워드 일치 | 등록일 미확인 | 요청 횟수 | 오류 유형 | 오류 |", "|---|---|---|---|---|---|---|---|---|"]
     for s in statuses:
         error = s.get("error", "").replace("|", "\\|").replace("\n", " ")
-        summary.append(f"| {s['company']} | {s['status']} | {s['http_status']} | {s['count']} | {s['retained_count']} | {s.get('undated_count', 0)} | {error} |")
+        summary.append(f"| {s['company']} | {s['status']} | {s['http_status']} | {s['count']} | {s['retained_count']} | {s.get('undated_count', 0)} "
+                       f"| {s.get('attempts', 0)} | {s.get('error_type', '')} | {error} |")
     summary.append("제목에 신용·대출·오류 중 하나라도 포함된 공지만 저장합니다. 키워드 일치 0건은 수집 실패가 아닙니다.")
     summary.append("삼성증권 공지 410 Gone은 수집 제외")
     summary.append("메일은 공식 등록일(published_date)이 KST 오늘인 공지만 표시합니다. 등록일 미확인·구형 CSV는 수집일로 대체하지 않습니다.")
