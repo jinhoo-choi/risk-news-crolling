@@ -1274,6 +1274,12 @@ _ACTION_VERB_RE = re.compile(
     r'인계|차단|대비|검토|조회|추출|통보|안내|모니터링|실시|이행)\s*$'
 )
 
+def _action_looks_incomplete(text: str) -> bool:
+    """잘림 경고에만 서술형 종결을 허용하고 여신 절 삭제 기준은 유지한다."""
+    tail = text.strip().rstrip('.').removesuffix('한다')
+    return not _ACTION_VERB_RE.search(tail)
+
+
 def _is_yeosin_dependent_clause(clause: str) -> bool:
     """절이 여신(신용거래) 잔고를 전제로 한 조치인지."""
     c = _NS_RE.sub("", clause)
@@ -6753,7 +6759,7 @@ JSON만 출력:
                 action_text = result["action"]
                 # 종결어미 없이 끝나면 잘림 의심 — 정상 문장은 대부분 명사형
                 # 조치어(산출·점검·보고 등)나 마침표로 끝난다.
-                if action_text and not _ACTION_VERB_RE.search(action_text.strip().rstrip('.')):
+                if action_text and _action_looks_incomplete(action_text):
                     print(f"  [대응방안 미완결 의심] {_title_short} — "
                           f"말미: ...{action_text.strip()[-24:]!r} (stop={_stop or 'n/a'})")
                 # ── 할루시네이션 수치 검증 (원천 차단 계층) ──
