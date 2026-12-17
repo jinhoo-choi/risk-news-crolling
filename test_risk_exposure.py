@@ -100,6 +100,20 @@ class Exposure(unittest.TestCase):
             self.assertIn(article["action"], html)
             self.assertNotIn("잔고 없음", html)
 
+    def test_foreign_issuer_alias_requires_exact_foreign_position(self):
+        for alias, ticker, name in (("레너", "LEN", "Lennar Corporation"),
+                                    ("스텔란티스", "STLA", "STLA")):
+            with self.subTest(alias=alias):
+                positions = [row(name, ticker, kind)
+                             for kind in ("해외주식", "해외대출", "해외담보")]
+                other = {alias: [row(alias, ticker), row(alias, ticker, "채권")],
+                         name + " ETF": [row(name + " ETF", ticker + "X", "해외주식")]}
+                exp = {name: positions, **other}
+                self.assertEqual(bot.find_exposure(alias, exp), positions)
+                self.assertEqual(bot.find_exposure(alias, other), [])
+                self.assertEqual(bot.canonicalize_entity(alias, {}, exp), name)
+                self.assertEqual(bot.find_exposure(alias + " 계열사", {name: positions}), [])
+
     def test_reviewed_korean_names_resolve_only_exact_snapshot_ticker(self):
         names = [("코어위브", "CRWV", "CoreWeave, Inc."),
                  ("네비우스 그룹", "NBIS", "Nebius Group N.V."),
