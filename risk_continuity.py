@@ -61,6 +61,32 @@ def read_exposure(queue, job, config):
     return raw
 
 
+def hold_ambiguous_issuers(job, result, exposure):
+    """Keep a bare domestic issuer name from using another issuer's foreign ticker."""
+    if job.get('exposure_identity_version') != 1:
+        return
+    domestic_names, foreign_codes = set(), set()
+    for row in csv.DictReader(io.StringIO(exposure.decode('utf-8-sig'))):
+        code = (row.get('종목코드') or '').strip().upper()
+        kind = row.get('종목유형')
+        if kind in ('해외주식', '해외대출', '해외담보'):
+            foreign_codes.add(code)
+        elif kind in ('주식', '여신') and row.get('시장') != '해외':
+            name = (row.get('종목명') or '').strip().upper()
+            if name:
+                domestic_names.add(name)
+    ambiguous = domestic_names & foreign_codes
+    if not ambiguous:
+        return
+    holds = job['_validation_holds']
+    for aid, analysis in result['analyses'].items():
+        if aid in holds:
+            continue
+        names = [analysis['entity'], *analysis['entities'], *analysis['related_stocks']]
+        if any(name.strip().upper() in ambiguous for name in names):
+            holds[aid] = '고정 잔고의 국내 종목명과 해외 티커가 같아 발행사 귀속 확인 필요'
+
+
 def review_index(queue):
     index, sha = queue.get(REVIEW_INDEX)
     if index is None:

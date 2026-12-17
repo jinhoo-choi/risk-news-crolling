@@ -291,6 +291,41 @@ class NativeContinuity(unittest.TestCase):
         self.assertEqual(partial['unprocessed_ids'], ['held'])
         self.assertEqual(partial['analyses'], {'one': result['analyses']['one']})
 
+    def test_ambiguous_ticker_is_held_in_plan_and_consume(self):
+        from risk_review_context import narrative_targets
+        path = Path('exposure_data.csv')
+        header, balance = path.read_text().splitlines()
+        ref_date = balance.split(',')[0]
+        path.write_text('\n'.join([header, balance,
+            ref_date + ',XYZ,000001,주식,1,1,아니오,0,0',
+            ref_date + ',해외기업,XYZ,해외주식,2,1,아니오,0,0']) + '\n')
+        queue = self.streamlined()
+        job, result = queue.data['jobs/test.json'], queue.data['results/test.json']
+        job.update(delivery_focus_version=1, exposure_identity_version=1)
+        result['analyses']['held']['related_stocks'] = ['xyz']
+        original = copy.deepcopy(result)
+        self.assertEqual(narrative_targets(job, result, self.bot), ['one'])
+        smtp = native_fixtures.SMTP()
+        self.run_consume(queue, smtp)
+        state = queue.data['jobs/test.json']
+        self.assertEqual(state['deferred_ids'], ['held'])
+        self.assertIn('해외 티커', state['validation_holds']['held'])
+        self.assertEqual(len(smtp.calls), 3)
+        self.assertNotIn('https://example.invalid/held', Path('seen_news.json').read_text())
+        self.assertEqual(queue.data['results/test.json'], original)
+
+    def test_issuer_collision_requires_both_markets_and_a_new_contract(self):
+        header = '종목명,종목코드,종목유형\n'
+        domestic = 'XYZ,000001,여신\n'
+        foreign = '해외기업,XYZ,해외담보\n'
+        result = {'analyses': {'a': {'entity': 'XYZ', 'entities': [], 'related_stocks': []}}}
+        for version, rows, held in ((1, domestic, False), (1, foreign, False),
+                                    (None, domestic + foreign, False), (1, domestic + foreign, True)):
+            with self.subTest(version=version, rows=rows):
+                job = {'exposure_identity_version': version, '_validation_holds': {}}
+                continuity.hold_ambiguous_issuers(job, result, (header + rows).encode('utf-8-sig'))
+                self.assertEqual('a' in job['_validation_holds'], held)
+
     def test_v2_bad_fact_or_schema_holds_only_article_without_mutating_saved_answer(self):
         for field, value in [('fact_summary', '손실 987654321원 발생.'),
                              ('entity', '한국투자증권이 아닌 주체'), ('evidence', []),
