@@ -53,6 +53,7 @@ class Writing(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError,'최종 문구 불일치'):
                             self.integration.run_consume(queue,smtp)
                 if has_credit:
+                    self.assertNotIn('대응방안 미완결 의심', queue.data['logs/test.json']['log'])
                     self.assertTrue(smtp.calls)
                     self.assertIn(html.escape(action,quote=True),queue.data['previews/test.json']['html'])
                     self.assertEqual(result['analyses']['one']['entity'],'')
@@ -346,6 +347,14 @@ class Writing(unittest.TestCase):
 
     def tearDown(self):
         self.integration.tearDown()
+
+    def test_action_truncation_warning_distinguishes_complete_endings(self):
+        for text in ('영향을 재검토한다.', '잔고를 확인한다', '담보비율 점검.'):
+            with self.subTest(text=text):
+                self.assertFalse(self.bot._action_looks_incomplete(text))
+        for text in ('영향을 재검토한', '지정 확정 시 상', '잔고를 확인하고'):
+            with self.subTest(text=text):
+                self.assertTrue(self.bot._action_looks_incomplete(text))
 
     def article(self, case):
         output = OUTPUTS[case['id']]

@@ -1292,6 +1292,12 @@ class Integration(unittest.TestCase):
 
 
 class BodyExtraction(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # A previous consume may have installed the frozen article provider.
+        import risk_subscription as bridge
+        importlib.reload(bridge.import_bot())
+
     def test_news1_embedded_public_article_text_excludes_images_and_ads(self):
         from unittest.mock import MagicMock
         import risk_subscription as bridge
