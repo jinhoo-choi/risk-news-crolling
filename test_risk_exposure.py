@@ -143,6 +143,17 @@ class Exposure(unittest.TestCase):
         self.assertEqual(len(bot.find_exposure('제이알글로벌위탁관리',exp)),3)
         self.assertEqual(bot.find_exposure('제이알글로벌인베스트먼트',exp),[])
 
+    def test_registered_alias_keeps_legal_variants_without_prefix_expansion(self):
+        names = ['에스케이예시', '에스케이예시(주)', '㈜에스케이예시', '주식회사 에스케이예시']
+        exp = {name: [row(name, str(i), '채권')] for i, name in enumerate(
+            names + ['에스케이예시서비스', '예시에스케이예시', '에스케이'])}
+        before = copy.deepcopy(exp)
+        for alias in ('SK예시', 'sk예시'):
+            with self.subTest(alias=alias):
+                self.assertCountEqual(bot.find_exposure(alias, exp),
+                                      [exp[name][0] for name in names])
+        self.assertEqual(exp, before)
+
     def test_legal_marker_does_not_remove_issuer_letters(self):
         exp={'주성엔지니어링':[row('주성엔지니어링')],
              '성엔지니어링':[row('성엔지니어링','000002')]}
