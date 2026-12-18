@@ -516,6 +516,8 @@ with patch('requests.get', side_effect=get), patch('time.sleep'), \
         scenarios = [
             {'nhqv': 'SSLError'},
             {'kb': 'ConnectTimeout'},
+            {'miraeasset': 'ConnectTimeout', 'shinhan': 'ConnectTimeout',
+             'kb': 'ConnectTimeout', 'nhqv': 'SSLError'},
             {'nhqv': 'SSLError', 'kb': 'ConnectTimeout'},
             {kind: 'HTTPError' for kind in self.brokers},
         ]
@@ -543,6 +545,10 @@ with patch('requests.get', side_effect=get), patch('time.sleep'), \
                         self.assertEqual((source['status'], source['error_type']),
                                          ('error', failures[kind]))
                         self.assertEqual(history.read_bytes(), original)
+                        attempts = {'kb': 3, 'shinhan': 2}.get(kind, 1) if failures[kind] == 'ConnectTimeout' else 1
+                        row = next(line for line in summary.read_text().splitlines()
+                                   if line.startswith(f"| {broker['company']} |"))
+                        self.assertIn(f"| {attempts} | {failures[kind]} |", row)
                     else:
                         self.assertIn(source['status'], ('ok', 'empty'))
                         self.assertEqual(history.exists(), source['retained_count'] > 0)
