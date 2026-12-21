@@ -22,6 +22,13 @@ def body_quality(text):
         r'이데일리 추천 뉴스|당신을 위한 맞춤 뉴스|놓친 뉴스와 그 맥락까지|'
         r'관련\s*기사|실시간 주요뉴스|여러분의 제보가|저작권자|ⓒ|'
         r'무단\s*전재|Copyright\b', text, maxsplit=1, flags=re.I)[0]
+    # Some FNTIMES extracts end with a repeated headline and copyright
+    # banner. The only complete sentence is the credited photo caption.
+    article, banner, _ = prose.partition('데일리 금융경제뉴스 FNTIMES')
+    if (banner and '기사입력' in article
+            and re.search(r'있다\.\s*/\s*사진\s*제공\s*=', article)
+            and len(re.findall(r'[가-힣A-Za-z][.!?。](?=\s|$|["”’])', article)) == 1):
+        return 'unreadable', 'body_caption_only'
     summary = re.search(r"자동으로 줄인|세 줄 요약|세줄 요약", prose)
     if summary:
         prose = prose[:summary.start()]
