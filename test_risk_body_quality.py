@@ -52,6 +52,22 @@ class ExtractionQuality(unittest.TestCase):
         self.assertEqual(body_quality('관련기사 회사는 파산을 신청했다.')[0], 'unreadable')
         self.assertEqual(body_quality('등록일 2026.10.26 ⓒ 기사 무단 전재를 금지합니다.')[0], 'unreadable')
 
+    def test_human_check_only_is_not_article_prose(self):
+        for text in ('Please verify that you are human.', '  PLEASE prove  that you are human!  '):
+            with self.subTest(text=text):
+                self.assertEqual(body_quality(text), ('unreadable', 'body_no_article_prose'))
+        article = 'Please verify that you are human. The company has suspended production.'
+        self.assertEqual(body_quality(article)[0], 'verified')
+
+    def test_human_check_container_does_not_hide_article(self):
+        bot = bridge.import_bot()
+        body = 'The company has suspended production at its factory.'
+        response = SimpleNamespace(headers={}, text='<div id="newsView">Please prove you are human.</div>'
+                                   '<article>' + body + '</article>', raise_for_status=lambda: None)
+        with patch.dict(os.environ, RISK_ENGINE='subscription'), \
+                patch.object(bot.requests.Session, 'get', return_value=response):
+            self.assertEqual(bot.fetch_article_body('https://example.invalid/news'), body)
+
     def test_http_latin1_default_uses_html_charset_for_utf8_and_cp949(self):
         bot = bridge.import_bot()
         body = '해당 기업은 사고 발생 이후 공장 가동을 중단했다고 밝혔다.'

@@ -7,6 +7,10 @@ def body_quality(text):
     """Keep the source unchanged and return (status, diagnostic reason)."""
     if not any(c.isalnum() for c in text):
         return 'missing', 'body_text_missing'
+    # A standalone human check can pass the English sentence test below.
+    if re.fullmatch(r'(?:please\s+)?(?:verify|prove)\s+(?:that\s+)?you\s+are\s+human[.!?]?',
+                    text.strip(), re.I):
+        return 'unreadable', 'body_no_article_prose'
     # Observed publisher tip-board extraction: its prose is not the article.
     # Match the table header and repeated statuses, not an article mentioning it.
     if (re.search(r'^\s*단박제보(?:\s+단박제보)?\s+제목\s+작성자\s+날짜\s+결과', text)

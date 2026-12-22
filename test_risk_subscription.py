@@ -99,6 +99,9 @@ class Integration(unittest.TestCase):
         os.environ['GITHUB_REF'] = 'refs/heads/main'
         import naver_news_monitor
         self.bot = importlib.reload(naver_news_monitor)
+        # Provider.install replaces both fetchers. Restore the native module for
+        # extraction and retry tests that share this interpreter.
+        self.enterContext(patch.dict(vars(self.bot)))
         self.post = patch.object(self.bot.requests, 'post', side_effect=AssertionError('paid inference attempted'))
         self.post.start()
         self.price = patch.object(self.bot, 'build_price_alert_section', lambda *a, **k: '')
