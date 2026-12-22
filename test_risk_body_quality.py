@@ -42,6 +42,30 @@ class ExtractionQuality(unittest.TestCase):
             with self.subTest(article_id=row['article_id'], title=row['title']):
                 self.assertEqual(body_quality(row['body'])[0], row['expected_status'])
 
+    def test_fntimes_photo_credit_and_repeated_title_are_not_article_prose(self):
+        heading = '기사입력 : 2026-01-01 09:00 '
+        caption = '관계자가 행사장에서 발언하고 있다. / 사진제공= 주최 측(2026.01.01) '
+        footer = '행사 개최 소식 [현장] 데일리 금융경제뉴스 FNTIMES - 저작권법에 의거 무단 전재 금지'
+        article = '회사는 생산 중단을 공시했다. '
+        for credit in (caption, caption.replace('사진제공=', '사진 제공 = ')):
+            with self.subTest(credit=credit):
+                self.assertEqual(body_quality(heading + credit + footer),
+                                 ('unreadable', 'body_caption_only'))
+                for content in (article + credit, credit + article, article,
+                                credit + 'The company has suspended production. '):
+                    self.assertEqual(body_quality(heading + content + footer)[0], 'verified')
+        self.assertEqual(body_quality(heading + caption + '다른 매체')[0], 'verified')
+
+    def test_fntimes_caption_does_not_hide_later_body(self):
+        bot = bridge.import_bot()
+        body = '회사 측은 공장 가동을 중단했다고 공시했다.'
+        html = ('<div id="newsView">기사입력 : 2026-01-01 09:00 관계자가 발언하고 있다. '
+                '/ 사진제공= 주최 측 행사 소식 데일리 금융경제뉴스 FNTIMES - 무단 전재 금지</div>'
+                f'<article>{body}</article>')
+        response = SimpleNamespace(headers={}, text=html, raise_for_status=lambda: None)
+        with patch.dict(os.environ, RISK_ENGINE='subscription'), patch.object(bot.requests.Session, 'get', return_value=response):
+            self.assertEqual(bot.fetch_article_body('https://example.invalid/news'), body)
+
     def test_short_factual_prose_and_english_do_not_need_padding(self):
         for text in ('회사가 공장 가동을 중단했다.',
                      '회사는 사고 발생 이후 공장 가동을 중단했다고 밝혔다. (사진=연합뉴스)',
