@@ -1596,6 +1596,7 @@ def find_exposure(entity: str, exposure_data: dict) -> list:
 
     results = []
     seen_names = set()
+    matched_alias = None
 
     # 1) 정확 매칭 — O(1). 있어도 즉시 반환하지 않고 2)에서 추가 매칭 계속 탐색
     if entity in exposure_data:
@@ -1609,6 +1610,7 @@ def find_exposure(entity: str, exposure_data: dict) -> list:
                 if converted in exposure_data:
                     results.extend(exposure_data[converted])
                     seen_names.add(converted)
+                    matched_alias = converted
                     break
                 results_alias = find_exposure(converted, exposure_data)
                 if results_alias:
@@ -1629,7 +1631,13 @@ def find_exposure(entity: str, exposure_data: dict) -> list:
     # 2) 부분포함 + prefix 6자 — entity가 name에 포함되거나 그 반대
     #    정규식 컴파일 1회만 수행 (루프 밖)
     # Remove whole legal markers, not individual letters such as the '주' in 주성.
-    clean_e = re.sub(r'\(주\)|㈜|주식회사|\s', '', entity)
+    legal_marker = re.compile(r'\(주\)|㈜|주식회사|\s')
+    clean_e = legal_marker.sub('', entity)
+    # A reviewed alias also matches legal spellings of its exact hit.
+    # Never use the converted name to broaden the prefix search.
+    exact_names = {clean_e}
+    if matched_alias:
+        exact_names.add(legal_marker.sub('', matched_alias))
     jr_aliases = {'제이알글로벌리츠', '제이알글로벌위탁관리',
                   '제이알글로벌위탁관리부동산투자회사'}
     ce_len = len(clean_e)
@@ -1641,9 +1649,9 @@ def find_exposure(entity: str, exposure_data: dict) -> list:
         # 접두(prefix) 매칭 — 법인명 표기차이(중앙일보↔중앙일보(주))만 허용.
         # 접미 부분일치(마이크론⊂하나마이크론) + 짧은 무관명 흡수(에스엘⊂에스엘엘중앙,
         # 제이티⊂제이티비씨) 오매칭 차단 → 접두 관계라도 짧은 쪽이 5자 미만이면 정확일치만 허용
-        _clean_n = re.sub(r'\(주\)|㈜|주식회사|\s', '', name)
+        _clean_n = legal_marker.sub('', name)
         if _clean_n:
-            if _clean_n == clean_e:
+            if _clean_n in exact_names:
                 results.extend(rows); seen_names.add(name); continue
             _short = min(len(_clean_n), ce_len)
             if _short >= 5 and (_clean_n.startswith(clean_e) or clean_e.startswith(_clean_n)):
