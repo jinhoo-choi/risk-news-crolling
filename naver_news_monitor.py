@@ -1954,6 +1954,20 @@ def crawl_naver_news(keyword: str) -> list:
 
     return articles
 
+def _publisher_fragment(url: str, text: str) -> bool:
+    """Skip standalone publisher boilerplate only during subscription collection."""
+    if re.match(r'https?://(?:www\.)?ohmynews\.com/', url, re.I):
+        return bool(re.fullmatch(
+            r'오마이뉴스\(스타\)에서는 누구나 글을 쓸 수 있습니다[.]?\s+'
+            r'덧붙이는 글\s*\|\s*[^.!?]{1,150}실립니다\.\s*'
+            r'저작권자\(c\)\s*오마이뉴스\(시민기자\).*', text, re.S))
+    if re.match(r'https?://(?:www\.)?newsprime\.co\.kr/', url, re.I):
+        return bool(re.fullmatch(
+            r'[^.!?]{1,180}기념\s*촬영하고 있다\.\s*\(왼쪽부터\)'
+            r'[^.!?]{1,150}\.\s*ⓒ\s*연합뉴스\s*저작권자\(c\)\s*프라임경제.*', text, re.S))
+    return False
+
+
 def fetch_article_body(url: str, diagnostics=None) -> str:
     """기사 본문 크롤링 — Session + 헤더 강화로 WAF 대응 / 2MB 초과 시 스킵"""
     try:
@@ -1992,7 +2006,7 @@ def fetch_article_body(url: str, diagnostics=None) -> str:
 
         def acceptable(text):
             nonlocal failed_candidate
-            if not text:
+            if not text or (limit == 12000 and _publisher_fragment(url, text)):
                 return False
             if limit == 600 or body_quality(text[:limit])[0] == 'verified':
                 return True
@@ -2014,7 +2028,7 @@ def fetch_article_body(url: str, diagnostics=None) -> str:
                         return clipped(text)
         if limit == 12000:
             embedded = structured_body(soup, url)
-            if embedded:
+            if embedded and not _publisher_fragment(url, embedded):
                 return clipped(embedded)
         for unwanted in soup.select('script, style, nav, footer, aside, button'):
             unwanted.decompose()
@@ -2030,12 +2044,13 @@ def fetch_article_body(url: str, diagnostics=None) -> str:
                 text = article_text(tag)
                 if acceptable(text):
                     return clipped(text)
-        paragraphs = soup.find_all("p")
-        text = " ".join(article_text(p) for p in paragraphs if len(article_text(p)) > 20)
+        paragraphs = (article_text(p) for p in soup.find_all("p"))
+        text = " ".join(p for p in paragraphs if len(p) > 20
+                        and (limit == 600 or not _publisher_fragment(url, p)))
         if acceptable(text):
             return clipped(text)
         # Keep recognisable failed extraction for the manifest's unreadable reason.
-        text = failed_candidate or text
+        text = failed_candidate
         if not text and diagnostics is not None:
             diagnostics.update(code='body_text_missing')
         return clipped(text)
