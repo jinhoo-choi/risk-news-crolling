@@ -393,8 +393,17 @@ class EventHistory:
             return False
         # No structured event evidence: only strong textual recap evidence can
         # suppress. Fail open for unfamiliar facts outside our finite vocabulary.
-        threshold = 0.6 if material_facts(title, now=self.now) else 0.72
-        return any(SequenceMatcher(None, _compact(title), t).ratio() >= threshold for t in titles)
+        headline_facts = material_facts(title, now=self.now)
+        threshold = 0.6 if headline_facts else 0.72
+        duplicate = any(SequenceMatcher(None, _compact(title), t).ratio() >= threshold for t in titles)
+        if scope == "self" and not duplicate and headline_facts and titles:
+            # Diagnose possible repeat cards without logging article or portfolio data.
+            # Low similarity still leaves unfamiliar developments eligible for review.
+            try:
+                print("[event_history] self known_stage low_title_similarity")
+            except (OSError, ValueError):
+                pass  # Unavailable or closed diagnostic stream.
+        return duplicate
 
     def age_days(self, entity, title, desc="", event_type="", scope="full"):
         records = self.matching(entity, event_families(title, desc, event_type), scope)

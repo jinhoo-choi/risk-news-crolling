@@ -97,6 +97,28 @@ class HistoryTests(unittest.TestCase):
         self.assertTrue(self.history.duplicate("금양", title, scope="full"))
         self.assertFalse(self.history.duplicate("금양", "금양, 추가 과징금 120억원 부과", scope="self"))
 
+    def test_owner_low_similarity_diagnostic_preserves_scope_and_history(self):
+        name = "예시제조"
+        first = "예시제조, 회생절차 신청…생산 기반 재정비 추진"
+        second = "수익성 악화와 재무 부담 겹친 예시제조, 기업회생 신청"
+        self.history.record(name, first, scope="self")
+        before = json.dumps(self.history.serialize(), sort_keys=True)
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertFalse(self.history.duplicate(name, second, scope="self"))
+            self.assertTrue(self.history.duplicate(name, first, scope="self"))
+            self.assertFalse(self.history.duplicate(name, second, scope="full"))
+            self.assertFalse(self.history.duplicate(name, name + ", 회생절차 개시 결정", scope="self"))
+            self.assertFalse(self.history.duplicate(name, name + ", 300억원 부담에 회생 신청", scope="self"))
+        self.assertEqual(output.getvalue().splitlines(), ["[event_history] self known_stage low_title_similarity"])
+        self.assertEqual(json.dumps(self.history.serialize(), sort_keys=True), before)
+
+    def test_owner_diagnostic_io_error_does_not_block_delivery(self):
+        self.history.record("예시제조", "예시제조, 기업회생 신청", scope="self")
+        with patch("builtins.print", side_effect=OSError("log unavailable")) as log:
+            self.assertFalse(self.history.duplicate(
+                "예시제조", "농업 분야 수익 악화에 예시제조 법원에 회생절차 신청", scope="self"))
+            log.assert_called_once()
+
     def test_event_lives_beyond_url_cache_and_age_seven(self):
         old = EventHistory(now=NOW - timedelta(days=10))
         old.record("금양", GEUM_TITLE, GEUM_DESC)
