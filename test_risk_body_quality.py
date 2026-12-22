@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from risk_body_quality import body_quality
+from risk_body_quality import body_quality, collected_body_quality
 from risk_result_validator import validate
 from risk_queue import digest
 from risk_shards import hydrate
@@ -260,6 +260,33 @@ class NativeValidation(unittest.TestCase):
         self.assertNotIn(job['input']['items'][0]['url'], self.bot.load_seen_urls())
         self.assertEqual([call[0] for call in smtp.calls], [[ERROR_EMAIL]])
         self.assertNotIn('검토 보류', queue.data['previews/test.json']['html'])
+
+
+class PublisherFallbackQuality(unittest.TestCase):
+    def test_kbs_links_alone_and_with_article(self):
+        url = 'https://news.kbs.co.kr/news/pc/view/view.do'
+        prefix = ('현재 관심이 높아지고 있는 키워드 입니다. '
+                  '읽어주기 기능은 브라우저에서만 사용하실 수 있습니다. ')
+        footer = ('오늘의 인기 뉴스 각 플랫폼에서 최근 많이 본 KBS 기사를 제공합니다. '
+                  '동영상 서비스 이용정책에 동의하는 것으로 간주합니다.')
+        self.assertEqual(collected_body_quality(prefix + footer, url, '기업 소식'),
+                         ('unreadable', 'body_popular_links_only'))
+        for text in (prefix + '기업이 회생 신청 사실을 공시했다. ' + footer,
+                     prefix + footer + ' 해당 업체는 거래 정지를 공시했다.'):
+            self.assertEqual(collected_body_quality(text, url, '기업 소식')[0], 'verified')
+        other = 'https://news.kbs.co.kr.example.org/article'
+        self.assertEqual(collected_body_quality(prefix + footer, other, '')[0], 'verified')
+
+    def test_kookje_multiple_unrelated_medical_columns(self):
+        url = 'https://www.kookje.co.kr/news2011/asp/newsbody.asp'
+        title = '금융위와 국세청의 협력'
+        text = '가병원 부원장 건강 관리가 중요하다. 나병원 대표원장 치과 소식 다한의원 원장 진료 안내'
+        self.assertEqual(collected_body_quality(text, url, title),
+                         ('unreadable', 'body_medical_columns_only'))
+        for body, headline in ((text, '의료 칼럼'), (text + ' 국세청이 조사에 착수했다.', title),
+                               ('가병원 원장 건강 관리가 중요하다.', title)):
+            self.assertEqual(collected_body_quality(body, url, headline)[0], 'verified')
+        self.assertEqual(collected_body_quality('', url, title), body_quality(''))
 
 
 if __name__ == '__main__':
