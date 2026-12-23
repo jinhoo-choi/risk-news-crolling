@@ -417,6 +417,17 @@ class EventHistory:
         for family in event_families(title, desc, event_type):
             previous = self.matching(entity, {family}, scope)
             if previous:
+                # A sector recap can mention a peer's downgrade. Aliases make
+                # missing names inconclusive, so flag for review only.
+                if (family == "credit" and isinstance(entity, str)
+                        and any(f["stage"] == "등급강등" for f in facts)
+                        and not any(f["stage"] == "등급강등" for r in previous for f in r["facts"])
+                        and all(_compact(entity).casefold() not in _compact(part).casefold()
+                                for part in (title, desc))):
+                    try:
+                        print("[event_history] review_downgrade_entity_missing")
+                    except (OSError, ValueError):
+                        pass  # Diagnostics cannot block history persistence.
                 record = previous[0]
             else:
                 record = {"scope": scope, "entity": entity, "family": family,
