@@ -72,3 +72,29 @@ def structured_body(soup, url):
                     and body_quality(text.strip()[:12000])[0] == 'verified'):
                 return text.strip()
     return ''
+
+
+def collected_body_quality(text, url, title):
+    """Check publisher-specific fallbacks only when collecting new source text."""
+    status, reason = body_quality(text)
+    if status != 'verified':
+        return status, reason
+
+    if re.match(r'https?://news\.kbs\.co\.kr/', url):
+        # Popular links and player help contain complete Korean sentences.
+        # Require both UI boundaries and preserve genuine prose between them.
+        prefix = re.match(r'^\s*현재 관심이 높아지고 있는 키워드 입니다\.\s*'
+                          r'읽어주기 기능은 [^.]{1,55}사용하실 수 있습니다\.', text)
+        if prefix:
+            middle, marker, footer = text[prefix.end():].partition('각 플랫폼에서 최근')
+            if (marker and '많이 본 KBS 기사' in footer and footer.rstrip().endswith('동의하는 것으로 간주합니다.')
+                    and '서비스 이용정책' in footer
+                    and body_quality(middle)[0] != 'verified'):
+                return 'unreadable', 'body_popular_links_only'
+
+    if (re.match(r'https?://(?:www\.)?kookje\.co\.kr/', url)
+            and re.search(r'금감원|금융위|공정위|국세청', title)
+            and not re.search(r'금융|금감원|공정위|공정거래|국세청|세무조사', text)
+            and len(re.findall(r'(?:병원|한의원)\s+(?:부원장|대표원장|원장)', text)) >= 3):
+        return 'unreadable', 'body_medical_columns_only'
+    return status, reason

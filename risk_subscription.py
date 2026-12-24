@@ -24,7 +24,7 @@ from bs4 import BeautifulSoup
 from risk_search_keywords import held_overseas_names
 from risk_queue import Queue, JOB_ID, now, digest
 from risk_result_validator import validate, utc_time
-from risk_body_quality import body_quality
+from risk_body_quality import collected_body_quality
 from risk_delivery import (Delivery, address_key, report_headers, rejection_evidence,
                            retry_targets, checked_delivery_failure)
 from risk_partial_close import checked_closure, source_version
@@ -493,7 +493,7 @@ def collect(config, queue, verification=False, reviews_only=False, review_ids=No
         if diagnostics:
             with lock:
                 body_errors.append((article['article_id'], diagnostics))
-        status, quality_reason = body_quality(text[:12000])
+        status, quality_reason = collected_body_quality(text[:12000], article['url'], article['title'])
         # Preserve failed extraction text as evidence; never promote menus to verified.
         return {'article_id': article['article_id'], 'body': text[:12000],
                 'body_status': status, 'body_quality_reason': quality_reason,
