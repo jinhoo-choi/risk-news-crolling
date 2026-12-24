@@ -25,6 +25,30 @@ class ReadOnlyQueue:
 
 
 class ContextTests(unittest.TestCase):
+    def test_offline_narrative_plan_skips_quote_provider_and_restores_lookup(self):
+        from unittest.mock import Mock
+        from risk_review_context import narrative_targets
+
+        lookup = Mock(side_effect=AssertionError("offline plan contacted quote provider"))
+        bot = Mock(get_entity_price_drop=lookup)
+
+        def run():
+            self.assertIsNone(bot.get_entity_price_drop("EXAMPLE", {}))
+            bot.send_email_no_result()
+
+        bot.main.side_effect = run
+        empty_hash = hashlib.sha256(b"").hexdigest()
+        job = {"input": {"exposure_hash": empty_hash, "history_hash": empty_hash},
+               "body_manifest": []}
+        with (patch.object(Path, "read_bytes", return_value=b""),
+              patch("risk_result_validator.validate", return_value={}),
+              patch("risk_continuity.delivery_view", return_value=({}, {})),
+              patch("risk_provider.Provider")):
+            self.assertEqual(narrative_targets(job, {}, bot), [])
+        bot.main.assert_called_once()
+        lookup.assert_not_called()
+        self.assertIs(bot.get_entity_price_drop, lookup)
+
     def test_current_instructions_preserve_business_text_and_schema_without_legacy_commands(self):
         root = Path(__file__).parent
         with contextlib.chdir(root), patch('socket.socket', side_effect=AssertionError('network prohibited')):

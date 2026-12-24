@@ -375,6 +375,9 @@ def narrative_targets(job, result, bot):
                 stack.enter_context(patch.object(bot, name, empty))
             for name in ('save_seen_urls', 'save_run_stats', 'save_filter_log', 'flush_owner_warnings'):
                 stack.enter_context(patch.object(bot, name, side_effect=RuntimeError('계획 중 저장·알림 금지')))
+            # The dedup and scoring paths can reach yfinance via native HTTP
+            # outside the Python socket mocks. Offline plans have no live quote.
+            stack.enter_context(patch.object(bot, 'get_entity_price_drop', return_value=None, create=True))
             stack.enter_context(patch.object(bot, 'build_price_alert_section', lambda *a, **k: ''))
             stack.enter_context(patch.object(bot, 'load_competitor_notices', return_value=[]))
             stack.enter_context(patch.object(bot.smtplib, 'SMTP_SSL', side_effect=RuntimeError('계획 중 SMTP 금지')))
