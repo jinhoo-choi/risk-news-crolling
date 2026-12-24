@@ -1276,7 +1276,7 @@ _ACTION_VERB_RE = re.compile(
 
 def _action_looks_incomplete(text: str) -> bool:
     """잘림 경고에만 서술형 종결을 허용하고 여신 절 삭제 기준은 유지한다."""
-    tail = text.strip().rstrip('.').removesuffix('한다')
+    tail = re.sub(r'(?:한다|하세요)$', '', text.strip().rstrip('.'))
     return not _ACTION_VERB_RE.search(tail)
 
 

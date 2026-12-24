@@ -349,10 +349,10 @@ class Writing(unittest.TestCase):
         self.integration.tearDown()
 
     def test_action_truncation_warning_distinguishes_complete_endings(self):
-        for text in ('영향을 재검토한다.', '잔고를 확인한다', '담보비율 점검.'):
+        for text in ('영향을 재검토한다.', '잔고를 확인한다', '담보비율 점검.', '고객에게 일정을 안내하세요.', '공시를 확인하세요'):
             with self.subTest(text=text):
                 self.assertFalse(self.bot._action_looks_incomplete(text))
-        for text in ('영향을 재검토한', '지정 확정 시 상', '잔고를 확인하고'):
+        for text in ('영향을 재검토한', '지정 확정 시 상', '잔고를 확인하고', '고객에게 안내하세', '안내하세요한다', '하세요.'):
             with self.subTest(text=text):
                 self.assertTrue(self.bot._action_looks_incomplete(text))
 
