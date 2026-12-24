@@ -26,6 +26,30 @@ GEUM_DESC = ("2년 연속 감사의견 거절로 상장폐지 문턱에 선 금�
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_missing_downgrade_entity_is_diagnostic_only(self):
+        title = "가상전자 신용등급 하향…기술주 동반 하락"
+        history = EventHistory(now=NOW)
+        history.record("예시반도체", "기술주 신용등급 점검")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            history.record("예시반도체", title)
+            history.record("예시반도체", title)
+        self.assertEqual(out.getvalue().splitlines(), ["[event_history] review_downgrade_entity_missing"])
+        self.assertFalse(history.new_material("예시반도체", title))
+        other = EventHistory(now=NOW)
+        other.record("예시반도체", "기술주 신용등급 점검")
+        with patch("builtins.print", side_effect=OSError):
+            other.record("예시반도체", title)
+        self.assertEqual(other.serialize(), history.serialize())
+
+    def test_downgrade_name_or_separate_scope_is_quiet(self):
+        history = EventHistory(now=NOW)
+        with patch("builtins.print") as output:
+            history.record("ABC", "기술주 신용등급 점검")
+            history.record("ABC", "가상전자 신용등급 하향", scope="self")
+            history.record("ABC", "기술주 신용등급 하향", "abc의 등급 하향")
+        output.assert_not_called()
+
     def test_real_geum_background_does_not_open_new_stage(self):
         self.assertEqual(material_facts(GEUM_TITLE, GEUM_DESC), [])
         self.assertTrue(is_background_recap(GEUM_TITLE, GEUM_DESC))
