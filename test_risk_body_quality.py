@@ -23,6 +23,36 @@ CASES = json.loads((Path(__file__).parent / 'tests/fixtures/risk_body_deferred_e
 
 
 class ExtractionQuality(unittest.TestCase):
+    def test_publisher_fragments_do_not_hide_later_subscription_prose(self):
+        bot = bridge.import_bot()
+        prose = '회사가 다음 주부터 공장을 가동한다고 공시했다.'
+        cases = [
+            ('ohmynews.com', '오마이뉴스(스타)에서는 누구나 글을 쓸 수 있습니다 '
+             '덧붙이는 글 | 다른 신문에도 실립니다. 저작권자(c) 오마이뉴스(시민기자)'),
+            ('newsprime.co.kr', '참석자들이 기념 촬영하고 있다. (왼쪽부터) 대표와 임원. '
+             'ⓒ 연합뉴스 저작권자(c) 프라임경제'),
+        ]
+        for domain, fragment in cases:
+            url = f'https://www.{domain}/story'
+            response = SimpleNamespace(headers={}, raise_for_status=lambda: None)
+            with self.subTest(domain=domain), patch.dict(os.environ, RISK_ENGINE='subscription'), \
+                    patch.object(bot.requests.Session, 'get', return_value=response):
+                response.text = f'<div id="newsView"><p>{fragment}</p></div>'
+                self.assertEqual(bot.fetch_article_body(url), '')
+                self.assertEqual(bot.fetch_article_body('https://example.invalid/story'), fragment)
+                with patch.dict(os.environ, RISK_ENGINE='api'):
+                    self.assertEqual(bot.fetch_article_body(url), fragment)
+                response.text += f'<article>{prose}</article>'
+                self.assertEqual(bot.fetch_article_body(url), prose)
+                response.text = f'<p>{fragment}</p><p>{prose}</p>'
+                self.assertEqual(bot.fetch_article_body(url), prose)
+                response.text = f'<article>{prose} {fragment}</article>'
+                self.assertEqual(bot.fetch_article_body(url), prose + ' ' + fragment)
+                node = {'@type': 'NewsArticle', 'url': url, 'articleBody': fragment}
+                response.text = (f'<script type="application/ld+json">{json.dumps(node)}</script>'
+                                 f'<article>{prose}</article>')
+                self.assertEqual(bot.fetch_article_body(url), prose)
+
     def test_structured_body_must_match_article_url_and_preserve_truncation(self):
         bot = bridge.import_bot()
         url = 'https://example.invalid/this-article'
