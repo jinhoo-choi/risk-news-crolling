@@ -201,6 +201,26 @@ class ContextTests(unittest.TestCase):
                 usage_observation(stage='classify', engine='api',
                                   measurement_source='anthropic_response', usage={'input_tokens': bad})
 
+    def test_daily_review_summary_counts_unique_held_articles_only_after_ack_kst(self):
+        values = self.fixture()
+        base = dict(values['jobs/0.json'], completed_at='2026-10-21T15:00:00Z',
+                    history_saved=True, ack=True, expected_receipts=['private-recipient-hash'],
+                    deferred_ids=['held', 'missing', 'unprocessed'], body_deferred_ids=['missing'],
+                    unprocessed_ids=['unprocessed'])
+        for i, changes in enumerate([
+                {}, {'deferred_ids': ['held', 'second']},
+                {'completed_at': '2026-10-21T14:59:59Z'}, {'history_saved': False},
+                {'ack': False}, {'status': 'delivery_complete'}, {'mode': 'verification'},
+                {'receipts': {'private-recipient-hash': 'uncertain'}}]):
+            job = dict(base, job_id=str(i))
+            if i >= 2:
+                job['deferred_ids'] = ['excluded'+str(i)]
+            job.update(changes)
+            values['jobs/'+str(i)+'.json'] = job
+        view = queue_status(ReadOnlyQueue(values), '2026-10-22T00:00:00Z')
+        summary = status_index(view)['daily_review_summary']
+        self.assertEqual(summary, {'date_kst': '2026-10-22', 'held_article_count': 2})
+
     def test_status_index_never_promotes_completed_to_analysis_complete(self):
         view = queue_status(ReadOnlyQueue(self.fixture()), '2026-10-22T00:00:00Z')
         index = status_index(view)
