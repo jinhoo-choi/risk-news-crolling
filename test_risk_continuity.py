@@ -749,7 +749,9 @@ class NativeContinuity(unittest.TestCase):
         self.assertNotIn('리스크봇 오류', queue.data['outbox/test.json']['subject'])
         self.assertEqual(queue.data['review/index.json']['pending'], ['one'])
         self.assertNotIn(job['input']['items'][0]['url'], self.bot.load_seen_urls())
-        self.ack(queue)
+        self.ack(queue, smtp)
+        self.assertEqual(len(smtp.calls), 1)
+        self.assertFalse(any(path.startswith('notifications/') for path in queue.data))
         self.assertFalse(queue.data['jobs/test.json']['analysis_complete'])
 
     def test_all_null_sends_owner_status_without_claiming_no_risk(self):
@@ -761,7 +763,8 @@ class NativeContinuity(unittest.TestCase):
         self.run_consume(queue, smtp)
         self.assertEqual([r[0] for r in smtp.calls], [['myboy3743@gmail.com']])
         html = queue.data['previews/test.json']['html']
-        self.assertIn('확인 보류 기사가 있습니다.', html)
+        self.assertIn('확인 보류 1건', html)
+        self.assertIn('검증을 마친 발송 후보는 없습니다.', html)
         self.assertNotIn('해당하는 뉴스가 없습니다.', html)
         self.assertEqual(queue.data['review/index.json']['pending'], ['one'])
         self.assertNotIn(queue.data['jobs/test.json']['input']['items'][0]['url'], self.bot.load_seen_urls())

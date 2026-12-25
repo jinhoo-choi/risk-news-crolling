@@ -13,7 +13,6 @@ import smtplib
 import sys
 import tempfile
 import threading
-import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta, timezone
 from pathlib import Path
@@ -666,8 +665,6 @@ def consume(queue, jid, self_test=False):
         expected_mode = 'verification' if self_test else 'production'
         if existing.get('mode') != expected_mode:
             raise RuntimeError('종결 회차 모드 불일치')
-        if not self_test:
-            notify_after_ack(queue, existing)
         print(json.dumps({'job_id': jid, 'status': existing['status'], 'noop': True,
                           'smtp_calls': 0, 'paid_ai_calls': 0}))
         return
@@ -722,7 +719,7 @@ def consume(queue, jid, self_test=False):
         body_deferred_ids.update(row['article_id'] for row in result['classifications']
                                  if row.get('decision_basis', {}).get('kind') == 'unavailable')
     unprocessed_ids = set(job.get('_unprocessed_ids', []))
-    alert_deferred_ids = [aid for aid in deferred_ids if aid not in body_deferred_ids | unprocessed_ids]
+    review_ids = set(deferred_ids) - body_deferred_ids - unprocessed_ids
     reasons = {row['article_id']: row.get('reason') if isinstance(row.get('reason'), str) else '분류 사유 형식 경고'
                for row in result['classifications']}
     reasons.update(job.get('_validation_holds', {}))
@@ -730,8 +727,8 @@ def consume(queue, jid, self_test=False):
     values, expected, resolutions = ({}, {}, {}) if self_test else prepare_reviews(queue, job, verdicts, reasons=reasons)
     overdue_count = sum(utc_time(values['review/'+aid+'.json']['first_seen_at']) <= now()-timedelta(hours=24)
                         for aid in deferred_ids if 'review/'+aid+'.json' in values)
-    alert_overdue_count = sum(utc_time(values['review/'+aid+'.json']['first_seen_at']) <= now()-timedelta(hours=24)
-                              for aid in alert_deferred_ids if 'review/'+aid+'.json' in values)
+    overdue_review_count = sum(utc_time(values['review/'+aid+'.json']['first_seen_at']) <= now()-timedelta(hours=24)
+                              for aid in review_ids if 'review/'+aid+'.json' in values)
     from risk_interrupted import delivery_reservations
     reservations = {'self': set(), 'full': set()} if self_test else delivery_reservations(queue)
     metadata.update(status='sending', self_test=self_test, sending_at=now().isoformat())
@@ -779,26 +776,26 @@ def consume(queue, jid, self_test=False):
         if previous != value:
             queue.put(path, value, old_sha)
     def review_notice(subject, document, empty=False):
-        if not alert_deferred_ids and not unprocessed_ids:
+        if not review_ids and not unprocessed_ids:
             if empty and body_deferred_ids:
                 subject = subject.replace('신규 뉴스 없음', '본문 확인된 발송 후보 없음').replace('해당 뉴스 없음', '본문 확인된 발송 후보 없음')
                 document = document.replace('AI 리스크 탐지 결과<br>해당하는 뉴스가 없습니다.',
                                             '본문 확인된 기사에서<br>발송 조건에 해당하는 뉴스가 없습니다.')
             return subject, document
-        label = '확인 보류 '+str(len(alert_deferred_ids))+'건'
+        label = '확인 보류 '+str(len(review_ids))+'건'
         if unprocessed_ids:
             label += ' · 최초 분석 미처리 '+str(len(unprocessed_ids))+'건'
-        if alert_overdue_count:
-            label += ' · 24시간 이상 미확인 '+str(alert_overdue_count)+'건'
-        banner = '<div data-risk-owner-status="review-hold" style="padding:12px;color:#92400e;background:#fffbeb">'+html.escape(label)+' — 개별 확인 보류는 후속 처리하며, 같은 근거의 반복 분석은 하지 않습니다.</div>'
+        if overdue_review_count:
+            label += ' · 24시간 이상 미확인 '+str(overdue_review_count)+'건'
+        banner = ('<div data-risk-owner-status="review-hold" '
+                  'style="padding:12px;color:#475569;background:#f8fafc">'
+                  +html.escape(label)+' · 검증 전까지 보고에서 제외합니다.</div>')
         document = re.sub(r'(<body\b[^>]*>)', lambda m: m[1]+banner, document, count=1)
         document = document.replace('금일 리스크 뉴스 없음', '검증 완료 발송 후보 없음')
         if empty:
-            subject = '❗ [리스크 탐지] '+label+' · 검증 완료 후보 없음'
+            subject = '[리스크 탐지] 검증 완료 발송 후보 없음'
             document = document.replace('AI 리스크 탐지 결과<br>해당하는 뉴스가 없습니다.',
-                                        '확인 보류 기사가 있습니다.<br>검증을 마친 발송 후보는 없습니다.')
-        else:
-            subject += ' · '+label
+                                        '검증을 마친 발송 후보는 없습니다.')
         return subject, document
     def send(subject, html, self_only=False):
         if self_only and job.get('delivery_focus_version') == 2:
@@ -1008,7 +1005,6 @@ def recover(queue, jid):
         if not retry_targets(small):
             raise RuntimeError('SMTP 거부 재시도 대기·상한·만료 또는 영구 거부')
     if small and small.get('status') == 'completed':
-        notify_after_ack(queue, small)
         print(json.dumps({'job_id': jid, 'status': 'completed', 'noop': True, 'smtp_calls': 0, 'paid_ai_calls': 0}))
         return
     if (not small or small.get('mode') != 'production'
@@ -1100,8 +1096,8 @@ def acknowledge(queue, jid):
     else:
         queue.put('jobs/'+jid+'.json', job, sha)
     checkpoint('ack_complete')
-    notify_after_ack(queue, job)
-    # Cleanup follows durable ACK and the notice that reads the review records.
+    # A pending article is not a delivery incident. ACK and terminal replays
+    # never reserve or send mail for reviews, including old/overdue holds.
     if job.get('mode') == 'production' and not job.get('self_test'):
         try:
             retention = prune_articles(queue, max_batches=1)
@@ -1112,173 +1108,6 @@ def acknowledge(queue, jid):
                       'ack': True, 'analysis_complete': job.get('analysis_complete', True),
                       'deferred_count': len(job.get('deferred_ids', [])),
                       'body_deferred_count': len(job.get('body_deferred_ids', []))}))
-
-
-def review_notice_rows(records, grouping):
-    """Presentation only: explicit whole-incident reviews, bound to frozen sources.
-
-    Never infer equivalence from headlines, dates, entities or shared markets.
-    Missing/stale/ambiguous annotations fall back to individual article rows.
-    Article reservations, pending records and all production state stay separate.
-    """
-    groups = grouping.get('groups', []) if isinstance(grouping, dict) and grouping.get('schema_version') == 1 else []
-    if not isinstance(groups, list):
-        groups = []
-    memberships = {}
-    for group in groups:
-        if isinstance(group, dict) and isinstance(group.get('members'), list):
-            for member in group['members']:
-                if isinstance(member, dict) and isinstance(member.get('article_id'), str):
-                    aid = member['article_id']
-                    memberships[aid] = memberships.get(aid, 0)+1
-    assignment = {}
-    for index, group in enumerate(groups):
-        if (not isinstance(group, dict) or group.get('review_scope') != 'complete_risk_event_set'
-                or not isinstance(group.get('label'), str) or not group['label'].strip()
-                or not isinstance(group.get('event_id'), str) or not JOB_ID.fullmatch(group['event_id'])
-                or not isinstance(group.get('members'), list) or len(group['members']) < 2):
-            continue
-        members = group['members']
-        if any(not isinstance(m, dict) or not isinstance(m.get('article_id'), str)
-               or memberships.get(m['article_id']) != 1 for m in members):
-            continue  # Overlapping annotations cannot bridge independent incidents.
-        for member in members:
-            aid = member['article_id']
-            if aid not in records:
-                continue
-            record, phase = records[aid]
-            body = record['body']
-            quotes = member.get('evidence_quotes')
-            if (member.get('source_hash') != record['source_hash']
-                    or body.get('body_status') != 'verified' or body.get('truncated')
-                    or body.get('source_url') != record['item']['url']
-                    or not isinstance(quotes, list) or not quotes
-                    or any(not isinstance(q, str) or not q.strip() or q not in body['body'] for q in quotes)):
-                continue
-            assignment[aid] = (index, phase)
-    buckets = {}
-    for aid, (record, phase) in records.items():
-        key = assignment.get(aid, ('article', aid))
-        buckets.setdefault(key, []).append((record, phase))
-    rows = []
-    for key, members in buckets.items():
-        lines = []
-        if len(members) > 1:
-            lines.append('[동일 사건 검토] '+groups[key[0]]['label']+' · 기사 '+str(len(members))+'건')
-            record, phase = members[0]
-            first_seen = min((r['first_seen_at'] for r, _ in members), key=utc_time)
-            lines.extend(['대표 기사: '+record['item']['title'], record['item']['url'],
-                          '관련 원문:\n'+'\n'.join(r['item']['url'] for r, _ in members[1:]),
-                          '묶음 최초 확인: '+first_seen+
-                          (' · 24시간 이상 미확인' if phase == 'overdue' else ' · 신규 확인 보류'),
-                          '개별 제목·최초 확인 시각·보류 사유는 원본 보류 기록에 보존했습니다.'])
-        else:
-            record, phase = members[0]
-            item = record['item']
-            lines.append(item['title']+'\n'+item['url']+'\n최초 확인: '+record['first_seen_at']+
-                         (' · 24시간 이상 미확인' if phase == 'overdue' else ' · 신규 확인 보류'))
-            if record.get('last_review_reason'):
-                lines.append('재확인 사유: ' + record['last_review_reason'])
-        rows.append('\n'.join(lines))
-    return rows
-
-
-def notify_after_ack(queue, job):
-    try:
-        notify_reviews(queue, job)
-    except Exception as error:
-        record_error('owner_notification', error, 'post_ack_notification_failed')
-        print('::warning::발송 후 담당자 운영 알림 미확인 — 원본 접수·seen·ACK 유지')
-
-
-def notify_reviews(queue, job):
-    """One owner-only notice per unresolved article/stage, after delivery ACK.
-
-    Separate CAS reservations keep an uncertain diagnostic SMTP from being resent;
-    they never alter production receipts, seen URLs, or review resolution hashes.
-    """
-    if job.get('status') != 'completed' or not job.get('ack') or not job.get('history_saved'):
-        return
-    ids = set(job.get('deferred_ids', []))-set(job.get('body_deferred_ids', []))-set(job.get('unprocessed_ids', []))
-    values, expected, records = {}, {}, {}
-    instant = now()
-    for aid in sorted(ids):
-        record, _ = queue.get('review/'+aid+'.json')
-        if record and record.get('status') == 'resolved':
-            continue
-        record, _ = read_review(queue, aid)
-        if record.get('last_body_status', record['body']['body_status']) in {'missing', 'unreadable'}:
-            continue
-        overdue = instant-utc_time(record['first_seen_at']) >= timedelta(hours=24)
-        phase = 'overdue' if overdue else 'initial'
-        key = digest({'article_id': aid, 'source_hash': record['source_hash']})
-        path = 'notifications/review-'+key+'-'+phase+'.json'
-        previous, sha = getattr(queue, 'get_fresh', queue.get)(path)
-        if previous is not None:
-            if previous.get('status') != 'accepted':
-                print('운영 알림 접수 미확인 선기록 보존; 자동 재발송 금지/API0')
-            continue
-        values[path] = {'schema_version': 1, 'article_id': aid, 'phase': phase,
-                        'job_id': job['job_id'], 'status': 'sending',
-                        'attempt_id': uuid.uuid4().hex, 'attempted_at': instant.isoformat()}
-        expected[path] = sha
-        records[aid] = (record, phase)
-    if not values:
-        return
-    grouping, _ = queue.get('review/notification-groups.json')
-    rows = review_notice_rows(records, grouping)
-    checkpoint('owner_notification')  # Production ACK is already durable.
-    if not os.environ.get('EMAIL_PASSWORD'):
-        raise RuntimeError('운영 알림 SMTP 설정 누락 — 발송 완료 상태 보존; Actions 확인 필요')
-    commit = None
-    try:
-        commit = queue.put_many(values, expected)
-        if not isinstance(commit, str) or not re.fullmatch(r'[0-9a-f]{40}', commit):
-            raise RuntimeError('운영 알림 선기록 commit 미확인 — SMTP 금지')
-    except Exception as error:
-        record_error('owner_notification', error, 'review_reservation_unconfirmed',
-                     reservation_commit=commit if isinstance(commit, str) and re.fullmatch(r'[0-9a-f]{40}', commit) else None)
-        raise  # An ambiguous write never authorizes a retry or SMTP.
-    for path, value in values.items():
-        raw = json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False).encode()
-        wanted_sha = hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()
-        sha = None
-        try:
-            # Read the commit returned by the confirmed CAS, not a cached moving
-            # main ref. Queue.get also verifies the returned blob's exact bytes.
-            current, sha = queue.get(path, ref=commit)
-            if current != value or sha != wanted_sha:
-                raise RuntimeError('운영 알림 선기록 불일치 — SMTP 금지')
-        except Exception as error:
-            record_error('owner_notification', error, 'review_reservation_readback_failed',
-                         reservation_commit=commit, read_ref=commit,
-                         expected_blob_sha=wanted_sha, observed_blob_sha=sha,
-                         notification_path=path)
-            raise
-        expected[path] = sha
-    checkpoint('owner_notification', reservation_commit=commit, read_ref=commit,
-               verified_blob_shas=dict(expected), notification_count=len(values))
-    bot = import_bot()
-    run = os.environ.get('GITHUB_RUN_ID', '')
-    details = ('회차: '+job['job_id']+'\n발송·이력 저장·ACK 완료. 전체 기사 분석은 미완료입니다.\n'
-               '근거가 부족한 기사는 보존했습니다. 발행 후 12시간 안에 새 본문·공식 근거가 확보될 때만 다시 확인합니다.\n\n'+
-               '\n\n'.join(rows))
-    if run.isdigit():
-        details += '\nActions: https://github.com/jinhoo-choi/risk-news-crolling/actions/runs/'+run
-    try:
-        with contextlib.redirect_stdout(io.StringIO()):
-            summary = '기사 확인 필요 '+str(len(records))+'건'
-            if len(rows) < len(records):
-                summary += ' · 검토 묶음 '+str(len(rows))+'개'
-            accepted = bot.send_email_error(summary, details, operational=True)
-    except Exception:
-        accepted = False
-    for value in values.values():
-        value.update(status='accepted' if accepted else 'uncertain', finished_at=now().isoformat())
-    queue.put_many(values, expected)
-    if not accepted:
-        raise RuntimeError('운영 알림 SMTP 접수 미확인 — 원본 발송 완료 상태 보존; 알림 자동 재발송 금지')
-    print('담당자 운영 알림 SMTP accepted 1건; 운영 영수증 변경0/API0')
 
 
 def notify_error(error, context=''):

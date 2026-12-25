@@ -8,6 +8,7 @@ import hashlib
 import json
 import math
 import re
+from datetime import timedelta, timezone
 from pathlib import Path
 
 from risk_queue import JOB_ID, digest
@@ -118,10 +119,24 @@ def status_index(view):
     Full metadata/errors stay in the private status artifact, with exact hashes.
     Inspect that artifact for decisions; this index is only navigation and counts.
     """
+    kst = timezone(timedelta(hours=9))
+    observed = utc_time(view['observed_at'])
+    today = observed.astimezone(kst).date()
+    held_today = set()
     jobs = []
     for entry in view['jobs']:
         m = entry['metadata']
         receipts = m.get('receipts', {})
+        # Count distinct articles held at delivery, not a live backlog. Use
+        # only the supplied snapshot, never read review bodies or send mail.
+        if (m.get('mode') == 'production' and m['status'] == 'completed'
+                and m.get('ack') and m.get('history_saved') and m.get('completed_at')
+                and receipts and set(receipts) == set(m.get('expected_receipts', []))
+                and all(state == 'accepted' for state in receipts.values())):
+            completed = utc_time(m['completed_at'])
+            if completed <= observed and completed.astimezone(kst).date() == today:
+                held_today.update(set(m.get('deferred_ids', [])) - set(m.get('body_deferred_ids', []))
+                                  - set(m.get('unprocessed_ids', [])))
         counts = {}
         for state in receipts.values():
             counts[state] = counts.get(state, 0)+1
@@ -133,6 +148,7 @@ def status_index(view):
                      'ack': m.get('ack'), 'paid_ai_calls': m.get('paid_ai_calls'),
                      'metadata_sha256': digest(m), 'source': entry['source']['path']})
     return {'observed_at': view['observed_at'], 'observation_only': True,
+            'daily_review_summary': {'date_kst': today.isoformat(), 'held_article_count': len(held_today)},
             'full_metadata_required_for_decisions': True, 'jobs': jobs}
 
 
