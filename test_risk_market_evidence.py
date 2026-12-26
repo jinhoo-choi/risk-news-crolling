@@ -67,6 +67,33 @@ class ContractTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertFalse(has_credit_policy_change([text]))
 
+    def test_current_exemption_needs_an_explicit_authority_period_and_duty(self):
+        body = ('금융당국은 지난달 2일부터 내년 2월 15일까지 증권사의 신용공여 '
+                '담보비율 135% 이상 유지 의무를 한시적으로 면제한 상태다.')
+        for ending in ('상태다', '상황이다'):
+            sentence = body.replace('상태다', ending)
+            self.assertTrue(has_credit_policy_change([sentence]))
+            article = '시장 동향이다. ' + sentence.replace('지난달', '반대매매 확산을 막기 위해 지난달')
+            self.check('시장 동향', True, body=article, _body_risk_confirmed=True,
+                       _body_source_hash=hashlib.sha256(article.encode()).hexdigest(),
+                       _body_source_url='https://example.invalid/source')
+            self.assertTrue(has_credit_policy_change([
+                sentence.replace('지난달', '조정 장세가 지속되자 급격한 반대매매 확산을 방지하기 위해 지난달')
+            ]))
+            self.check(sentence, False)
+            self.check('시장 동향', False, body=article)
+        for other in (body.replace('금융당국은', '개별 증권사는'),
+                      body.replace('금융당국은', '금융당국은 점검에 나섰다.'),
+                      body.replace('지난달 2일부터', ''),
+                      body.replace('내년 2월 15일까지', ''),
+                      body.replace('담보비율', '수수료'),
+                      body.replace('면제한', '면제를 검토 중인'),
+                      body.replace('면제한', '면제하지 않은'),
+                      body.replace('상태다.', '상태라는 보도는 사실이 아니다.'),
+                      body.replace('상태다.', '상태다?')):
+            with self.subTest(other=other):
+                self.assertFalse(has_credit_policy_change([other]))
+
     def test_credit_policy_needs_authenticated_body_not_headline_or_summary(self):
         body = '정부는 증권사 신용융자 담보비율 유지의무를 9일부터 3개월간 면제하기로 했다.'
         self.check(body, False)

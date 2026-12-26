@@ -18,6 +18,17 @@ _INDEX_DECLINE = re.compile(
 _NEGATED = re.compile(r'않|아니|없|할\s*수|가능|전망|예상|우려')
 
 
+# An existing exemption can be reported in the present tense. Require the
+# whole statement in one sentence so another actor or date cannot supply proof.
+_ACTIVE_EXEMPTION = re.compile(
+    r'(?:^|[.。])\s*(?:정부는|금융당국은|금융위원회는|금융위는|금융감독원은|금감원은)\s+'
+    r'(?:(?:조정 장세(?:가 지속되자| 지속에) )?(?:급격한 )?반대매매 확산을 (?:막기|방지하기) 위해 )?'
+    r'(?:지난달 |이달 |\d{1,2}월 )?\d{1,2}일부터 (?:내년 |올해 )?\d{1,2}월 \d{1,2}일까지 '
+    r'증권사의 신용공여 담보비율 \d{1,3}% 이상 유지 의무를 한시적으로 면제한 '
+    r'(?:상태다|상황이다)(?=[.。]|$)'
+)
+
+
 def has_credit_policy_change(segments):
     """Source-backed adopted credit/collateral rules, never generic easing.
 
@@ -30,6 +41,8 @@ def has_credit_policy_change(segments):
             continue
         if not re.search(r'\d+\s*(?:개월|달|일|주)\s*(?:간|동안)|\d+일\s*부터|시행일|적용일', text):
             continue
+        if _ACTIVE_EXEMPTION.search(text.strip()):
+            return True
         for clause in re.split(r'(?<!\d)[.!?。;](?!\d)', text):
             if not re.search(r'정부|금융당국|금융위원회|금융위|금융감독원|금감원', clause):
                 continue
