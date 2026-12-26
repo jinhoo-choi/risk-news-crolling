@@ -1,7 +1,1 @@
-{
-  "operation": "consume",
-  "job_id": "risk-production-51944587746",
-  "self_test": false,
-  "dry_run": false,
-  "request_id": "risk21-20261226-51944587746-consume"
-}
+{"operation":"consume","job_id":"risk-production-52014890126","self_test":false,"dry_run":false,"request_id":"risk07-20261227-52014890126-consume"}
