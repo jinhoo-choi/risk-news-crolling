@@ -21,7 +21,7 @@ _NEGATED = re.compile(r'않|아니|없|할\s*수|가능|전망|예상|우려')
 # An existing exemption can be reported in the present tense. Require the
 # whole statement in one sentence so another actor or date cannot supply proof.
 _ACTIVE_EXEMPTION = re.compile(
-    r'(?:^|[.。])\s*(?:정부는|금융당국은|금융위원회는|금융위는|금융감독원은|금감원은)\s+'
+    r'(?:^|[.。])\s*(?:조정 장세가 이어지자 )?(?:정부는|금융당국은|금융위원회는|금융위는|금융감독원은|금감원은)\s+'
     r'(?:(?:조정 장세(?:가 지속되자| 지속에) )?(?:급격한 )?반대매매 확산을 (?:막기|방지하기) 위해 )?'
     r'(?:지난달 |이달 |\d{1,2}월 )?\d{1,2}일부터 (?:내년 |올해 )?\d{1,2}월 \d{1,2}일까지 '
     r'증권사의 신용공여 담보비율 \d{1,3}% 이상 유지 의무를 한시적으로 면제한 '
