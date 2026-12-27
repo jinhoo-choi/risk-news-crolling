@@ -120,6 +120,35 @@ class ContractTests(unittest.TestCase):
             with self.subTest(other=other):
                 self.assertFalse(has_credit_policy_change([other]))
 
+    def test_ongoing_exemption_requires_complete_verified_statement(self):
+        purpose = '이 같은 반대매매에 따른 시장 충격을 완화하기 위해 '
+        quote = ('금융당국은 ' + purpose + '이달 3일부터 올해 8월 20일까지 '
+                 '증권사의 신용공여 담보비율 135% 이상 유지 의무를 한시적으로 면제하고 있다.')
+        for sentence in (quote, quote.replace(purpose, '')):
+            with self.subTest(sentence=sentence):
+                self.assertTrue(has_credit_policy_change([sentence]))
+                body = '시장 동향이다. ' + sentence + ' 다음 소식이다.'
+                kw = {'body': body, '_body_risk_confirmed': True,
+                      '_body_source_hash': hashlib.sha256(body.encode()).hexdigest(),
+                      '_body_source_url': 'https://example.invalid/source'}
+                self.check('신용공여 동향', True, **kw)
+                self.check('신용공여 동향', False, **{**kw, '_body_source_hash': 'bad'})
+                self.check(sentence, False)
+        for other in (quote.replace('금융당국은', '증권사는'),
+                      quote.replace('이달 3일부터 ', ''),
+                      quote.replace('올해 8월 20일까지 ', ''),
+                      quote.replace('135% 이상 ', ''),
+                      quote.replace('유지 의무', '관련 수수료'),
+                      quote.replace('면제하고 있다.', '면제를 검토하고 있다.'),
+                      quote.replace('면제하고 있다.', '면제하고 있지 않다.'),
+                      quote.replace('있다.', '있다는 보도는 사실이 아니다.'),
+                      quote.replace('있다.', '있다?'),
+                      quote.replace(purpose, '점검했다. 개별 증권사는 '),
+                      '만약 ' + quote):
+            with self.subTest(other=other):
+                self.assertFalse(has_credit_policy_change([other]))
+        self.assertFalse(has_credit_policy_change(quote.split(purpose)))
+
     def test_credit_policy_needs_authenticated_body_not_headline_or_summary(self):
         body = '정부는 증권사 신용융자 담보비율 유지의무를 9일부터 3개월간 면제하기로 했다.'
         self.check(body, False)
