@@ -140,6 +140,21 @@ class ExecutiveNotice(unittest.TestCase):
             put.assert_called_once()
             self.assertIsNone(notice.validate(json.loads(updated)))
 
+    def test_lost_notice_write_response_rechecks_state_without_second_write(self):
+        raw = json.dumps(self.value).encode()
+        done = json.dumps(dict(self.value, consumed=True)).encode()
+        fingerprint = hashlib.sha256(raw).hexdigest()
+        with (patch.dict(os.environ, GH_TOKEN='fake'), patch('requests.get') as get,
+              patch('requests.put', side_effect=notice.requests.Timeout) as put,
+              patch.object(notice.time, 'sleep')):
+            get.return_value.json.side_effect = [
+                {'content': base64.b64encode(raw), 'sha': 'before'},
+                {'content': base64.b64encode(done), 'sha': 'after'},
+            ]
+            notice.consume_notice(fingerprint)
+            self.assertEqual(get.call_count, 2)
+            put.assert_called_once()
+
 
 class Integration(unittest.TestCase):
     def setUp(self):
@@ -419,7 +434,16 @@ class Integration(unittest.TestCase):
         self.assertIn('최진후 차장', body)
         self.assertEqual(Path('outputs.txt').read_text(), 'notice_accepted='+fingerprint+'\n')
         self.assertEqual(queue.data['jobs/test.json']['status'], 'delivery_complete')
+        with (patch.dict(os.environ, GH_TOKEN='fake'), patch('requests.get') as get,
+              patch('requests.put') as put):
+            get.return_value.json.return_value = {
+                'content': base64.b64encode(notice.NOTICE.read_bytes()), 'sha': 'seed'}
+            notice.consume_notice(fingerprint)
+            notice.NOTICE.write_bytes(base64.b64decode(put.call_args.kwargs['json']['content']))
+        self.assertTrue(json.loads(notice.NOTICE.read_text())['consumed'])
+        self.assertEqual(notice.insert(notice.HEADER), notice.HEADER)
         # A replacement while a frozen report is being recovered must survive.
+        self.install_notice()
         notice.NOTICE.write_text(notice.NOTICE.read_text().replace('12/28', '12/29'))
         notice.accepted(packet)
         self.assertEqual(len(Path('outputs.txt').read_text().splitlines()), 1)
@@ -447,7 +471,7 @@ class Integration(unittest.TestCase):
 
     def test_notice_owner_only_waits_for_full_report(self):
         self.install_notice()
-        queue, _, _, _ = self.executive_fixture()
+        queue = self.executive_fixture()[0]
         smtp = SMTP()
         with patch.object(self.bot, 'FORCE_SELF_ONLY', True):
             self.run_consume(queue, smtp)

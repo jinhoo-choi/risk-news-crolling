@@ -1,10 +1,14 @@
 """Optional one-shot notice for the executive report. Never initiates delivery."""
+import base64
 import hashlib
 import html
 import json
 import os
 import re
+import time
 from pathlib import Path
+
+import requests
 
 from risk_analysis_guard import strict_json
 
@@ -86,12 +90,23 @@ def accepted(packet):
 
 def consume_notice(fingerprint):
     """Persist only this notice, outside the history commit, using GitHub's blob CAS."""
-    import base64
-    import requests
+    for attempt in range(3):
+        try:
+            return _consume_current(fingerprint)
+        except requests.RequestException as error:
+            # A lost PUT response may mean it was already applied. Re-read before
+            # retrying, and never resend SMTP or overwrite a replacement notice.
+            if error.response is not None and error.response.status_code not in (409, 500, 502, 503, 504):
+                raise
+            if attempt == 2:
+                raise
+            time.sleep(1 + attempt)
 
+
+def _consume_current(fingerprint):
     url = 'https://api.github.com/repos/jinhoo-choi/risk-news-crolling/contents/' + NOTICE.name
-    headers = {'Authorization': 'Bearer ' + os.environ['GH_TOKEN']}
-    response = requests.get(url, params={'ref': 'main'}, headers=headers, timeout=10)
+    headers = {'Authorization': 'Bearer ' + os.environ['GH_TOKEN'], 'Cache-Control': 'no-cache'}
+    response = requests.get(url, params={'ref': 'main'}, headers=headers, timeout=5)
     response.raise_for_status()
     current = response.json()
     raw = base64.b64decode(current['content'])
@@ -102,7 +117,7 @@ def consume_notice(fingerprint):
         return
     value['consumed'] = True
     updated = (json.dumps(value, ensure_ascii=False, indent=2) + '\n').encode()
-    requests.put(url, headers=headers, timeout=10, json={
+    requests.put(url, headers=headers, timeout=5, json={
         'branch': 'main', 'sha': current['sha'],
         'message': 'chore: mark executive update consumed [skip ci]',
         'content': base64.b64encode(updated).decode('ascii'),
