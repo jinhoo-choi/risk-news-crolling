@@ -755,6 +755,7 @@ class NativeContinuity(unittest.TestCase):
         self.assertFalse(queue.data['jobs/test.json']['analysis_complete'])
 
     def test_all_null_sends_owner_status_without_claiming_no_risk(self):
+        native_fixtures.Integration.install_notice(self)
         queue, smtp = self.fixture(), native_fixtures.SMTP()
         self.frozen(queue)
         result = queue.data['results/test.json']
@@ -763,6 +764,8 @@ class NativeContinuity(unittest.TestCase):
         self.run_consume(queue, smtp)
         self.assertEqual([r[0] for r in smtp.calls], [['myboy3743@gmail.com']])
         html = queue.data['previews/test.json']['html']
+        self.assertNotIn('시스템 업데이트', html)
+        self.assertFalse(Path('outputs.txt').exists())
         self.assertIn('확인 보류 1건', html)
         self.assertIn('검증을 마친 발송 후보는 없습니다.', html)
         self.assertNotIn('해당하는 뉴스가 없습니다.', html)

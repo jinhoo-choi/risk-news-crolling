@@ -20,6 +20,7 @@ from unittest.mock import patch
 
 from bs4 import BeautifulSoup
 
+import risk_executive_notice
 from risk_search_keywords import held_overseas_names
 from risk_queue import Queue, JOB_ID, now, digest
 from risk_result_validator import validate, utc_time
@@ -813,6 +814,8 @@ def consume(queue, jid, self_test=False):
         if not self_only and job.get('report_layout_version') == 1:
             to, cc = report_headers(targets, config.get('report_recipient_keys'))
             targets, route = to + cc, 'executives_to_groups_cc'
+            if job['mode'] == 'production' and job['input'].get('snapshot_mode') != 'review_replay':
+                html = risk_executive_notice.insert(html)
         staged.update(subject=subject, html=html, targets=targets, self_only=self_only, recipient_route=route)
         return True  # Stage native post-delivery history, without SMTP or main writes.
     def empty(subject, html):
@@ -969,6 +972,8 @@ def finish_packet(queue, job, result, packet, bot, guard, native_send):
                 native_send(packet['subject'], packet['html'], self_only=packet['self_only'],
                             include_sender_copy=include_sender_copy)
     guard.complete()
+    if grouped:
+        risk_executive_notice.accepted(packet)
     if not self_test:
         checkpoint('history_local')
         Path('seen_news.json').write_text(packet['seen_after_snapshot'])

@@ -1,0 +1,7 @@
+{
+  "enabled": true,
+  "date": "12/28",
+  "category": "탐지 정확도",
+  "summary": "비관련 기사 필터링 및 본문 검증 정확도 개선",
+  "consumed": false
+}

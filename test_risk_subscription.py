@@ -1,4 +1,5 @@
 """Native pipeline/SMTP/history integration using synthetic local fixtures only."""
+import base64
 import copy
 import hashlib
 import importlib
@@ -14,6 +15,7 @@ from html import escape
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import risk_executive_notice as notice
 from risk_delivery import address_key
 from risk_queue import now, digest
 from risk_subscription import consume, acknowledge, expire_and_check
@@ -75,6 +77,83 @@ class SMTP:
         pass
     def close(self):
         pass
+
+
+class ExecutiveNotice(unittest.TestCase):
+    def setUp(self):
+        self.value = {'enabled': True, 'date': '12/28', 'category': '탐지 정확도',
+                      'summary': '비관련 기사 필터링 및 본문 검증 정확도 개선', 'consumed': False}
+
+    def test_style_and_escaping(self):
+        self.assertEqual(notice.validate(self.value), self.value)
+        row = notice.banner(self.value)
+        for fragment in ('background:#F3F6FB', 'border-left:4px solid #2563EB', 'border-radius:6px',
+                         'padding:11px 14px', 'margin-bottom:16px', 'color:#1E293B',
+                         '<strong style="color:#1D4ED8;">시스템 업데이트</strong>',
+                         self.value['summary'] + ' <span style="color:#64748B;">(12/28)</span>'):
+            self.assertIn(fragment, row)
+        self.assertNotIn(self.value['category'], row)
+        # Defense in depth even though validation rejects these characters.
+        escaped = notice.banner(dict(self.value, summary='<b>"&', date='<i>'))
+        self.assertIn('&lt;b&gt;&quot;&amp;', escaped)
+        self.assertIn('(&lt;i&gt;)', escaped)
+
+    def test_exact_schema(self):
+        for k in self.value:
+            self.assertIsNone(notice.validate({a: b for a, b in self.value.items() if a != k}))
+        for changes in ({'style': 'red'}, {'html': ''}, {'category': '개발'}, {'category': []},
+                        {'date': '1/02'}, {'date': '12/28\n'}, {'date': 1228}, {'summary': 9},
+                        {'enabled': 1}, {'consumed': 0}, {'enabled': False}, {'consumed': True}):
+            with self.subTest(changes=changes):
+                self.assertIsNone(notice.validate(dict(self.value, **changes)))
+
+    def test_word_and_character_filters(self):
+        bad = ['PR', 'API', 'CI', 'HTTP', 'CORS', 'SMTP', 'JSON', 'GitHub', 'Codex', 'gw/v4',
+               'likeusstock', '#', '_', chr(96), '{', '}', '<', '>', '://', '🤖', '\n', '\t', '\r',
+               '401', '403', '404', '429', '500', '502', '503', '크롤링', '정규식', '파싱', '배포',
+               '쿠키', '프리플라이트', '서버', '프론트', '브랜치', '예외', '패치', '쿼리']
+        for word in bad + list(notice.FORBIDDEN):
+            with self.subTest(word=word):
+                self.assertIsNone(notice.validate(dict(self.value, summary='수집 '+word+' 개선')))
+        for summary in ('', '   ', '가'*46, '안내\n', '\t안내', '\r안내', '안내\u2028'):
+            self.assertIsNone(notice.validate(dict(self.value, summary=summary)))
+        for category in ('탐지 범위', '탐지 정확도', '알림 체계', '운영 안정성', '수집 채널'):
+            for text in ('가'*45, '수집 6곳 → 18곳', '신규 12곳, 총 1500곳(국내/해외) · 확대.'):
+                value = notice.validate(dict(self.value, category=category, summary=' '+text+' '))
+                self.assertEqual(value['summary'], text)
+
+    def test_remote_compare_and_swap_matches_only_accepted_version(self):
+        raw = json.dumps(self.value).encode()
+        fingerprint = hashlib.sha256(raw).hexdigest()
+        with patch.dict(os.environ, GH_TOKEN='fake'), patch('requests.get') as get, patch('requests.put') as put:
+            get.return_value.json.return_value = {'content': base64.b64encode(raw), 'sha': 'current'}
+            notice.consume_notice('another-version')
+            put.assert_not_called()
+            notice.consume_notice(fingerprint)
+            data = put.call_args.kwargs['json']
+            self.assertEqual(data['sha'], 'current')
+            self.assertEqual(data['branch'], 'main')
+            updated = base64.b64decode(data['content'])
+            self.assertEqual(json.loads(updated), dict(self.value, consumed=True))
+            get.return_value.json.return_value = {'content': data['content'], 'sha': 'next'}
+            notice.consume_notice(fingerprint)
+            put.assert_called_once()
+            self.assertIsNone(notice.validate(json.loads(updated)))
+
+    def test_lost_notice_write_response_rechecks_state_without_second_write(self):
+        raw = json.dumps(self.value).encode()
+        done = json.dumps(dict(self.value, consumed=True)).encode()
+        fingerprint = hashlib.sha256(raw).hexdigest()
+        with (patch.dict(os.environ, GH_TOKEN='fake'), patch('requests.get') as get,
+              patch('requests.put', side_effect=notice.requests.Timeout) as put,
+              patch.object(notice.time, 'sleep')):
+            get.return_value.json.side_effect = [
+                {'content': base64.b64encode(raw), 'sha': 'before'},
+                {'content': base64.b64encode(done), 'sha': 'after'},
+            ]
+            notice.consume_notice(fingerprint)
+            self.assertEqual(get.call_count, 2)
+            put.assert_called_once()
 
 
 class Integration(unittest.TestCase):
@@ -333,6 +412,96 @@ class Integration(unittest.TestCase):
         smtp.mail.return_value = smtp.rcpt.return_value = smtp.data.return_value = (250, b'OK')
         return queue, smtp, to, cc
 
+    def install_notice(self):
+        # The checked-in notice may have been consumed by the time CI runs again.
+        raw = json.dumps({'enabled': True, 'date': '12/28', 'category': '탐지 정확도',
+                          'summary': '비관련 기사 필터링 및 본문 검증 정확도 개선',
+                          'consumed': False}, ensure_ascii=False).encode()
+        notice.NOTICE.write_bytes(raw)
+        self.enterContext(patch.dict(os.environ, GITHUB_OUTPUT='outputs.txt'))
+        return hashlib.sha256(raw).hexdigest()
+
+    def test_notice_executive_smtp_and_frozen_packet(self):
+        fingerprint = self.install_notice()
+        queue, smtp, _, _ = self.executive_fixture()
+        self.run_consume(queue, smtp)
+        msg = message_from_bytes(smtp.data.call_args.args[0])
+        body = msg.get_payload(0).get_payload(decode=True).decode()
+        packet = queue.data['outbox/test.json']
+        self.assertEqual(body.replace('\r\n', '\n'), packet['html'])
+        self.assertEqual(body.count('시스템 업데이트'), 1)
+        self.assertLess(body.index('시스템 업데이트'), body.index('개인고객그룹 리스크 탐지봇'))
+        self.assertIn('최진후 차장', body)
+        self.assertEqual(Path('outputs.txt').read_text(), 'notice_accepted='+fingerprint+'\n')
+        self.assertEqual(queue.data['jobs/test.json']['status'], 'delivery_complete')
+        with (patch.dict(os.environ, GH_TOKEN='fake'), patch('requests.get') as get,
+              patch('requests.put') as put):
+            get.return_value.json.return_value = {
+                'content': base64.b64encode(notice.NOTICE.read_bytes()), 'sha': 'seed'}
+            notice.consume_notice(fingerprint)
+            notice.NOTICE.write_bytes(base64.b64decode(put.call_args.kwargs['json']['content']))
+        self.assertTrue(json.loads(notice.NOTICE.read_text())['consumed'])
+        self.assertEqual(notice.insert(notice.HEADER), notice.HEADER)
+        # A replacement while a frozen report is being recovered must survive.
+        self.install_notice()
+        notice.NOTICE.write_text(notice.NOTICE.read_text().replace('12/28', '12/29'))
+        notice.accepted(packet)
+        self.assertEqual(len(Path('outputs.txt').read_text().splitlines()), 1)
+        self.install_notice()
+        notice.NOTICE.write_text(notice.NOTICE.read_text().replace('탐지 정확도', '탐지 범위'))
+        notice.accepted(packet)
+        self.assertEqual(len(Path('outputs.txt').read_text().splitlines()), 1)
+
+    def test_notice_missing_invalid_and_render_exception_do_not_block_smtp(self):
+        for raw in (None, '{', '{"enabled":false,"enabled":true}', 'valid'):
+            with self.subTest(raw=raw):
+                Path('seen_news.json').write_bytes(self.before)
+                self.install_notice()
+                if raw is None:
+                    notice.NOTICE.unlink()
+                elif raw != 'valid':
+                    notice.NOTICE.write_text(raw)
+                queue, smtp, _, _ = self.executive_fixture()
+                with patch.object(notice, 'banner', side_effect=ValueError('bad render')):
+                    self.run_consume(queue, smtp)
+                smtp.data.assert_called_once()
+                self.assertNotIn('시스템 업데이트', queue.data['outbox/test.json']['html'])
+                self.assertEqual(queue.data['jobs/test.json']['status'], 'delivery_complete')
+                self.assertFalse(Path('outputs.txt').exists())
+
+    def test_notice_owner_only_waits_for_full_report(self):
+        self.install_notice()
+        queue = self.executive_fixture()[0]
+        smtp = SMTP()
+        with patch.object(self.bot, 'FORCE_SELF_ONLY', True):
+            self.run_consume(queue, smtp)
+        packet = queue.data['outbox/test.json']
+        self.assertTrue(packet['self_only'])
+        self.assertNotIn('시스템 업데이트', packet['html'])
+        self.assertFalse(Path('outputs.txt').exists())
+        self.assertFalse(json.loads(notice.NOTICE.read_text())['consumed'])
+
+    def test_notice_consumed_or_blocked_copy_still_sends_normal_report(self):
+        for changes in ({'consumed': True}, {'summary': 'API 변경'}, {'enabled': False}):
+            with self.subTest(changes=changes):
+                Path('seen_news.json').write_bytes(self.before)
+                self.install_notice()
+                value = dict(json.loads(notice.NOTICE.read_text()), **changes)
+                notice.NOTICE.write_text(json.dumps(value))
+                queue, smtp, _, _ = self.executive_fixture()
+                self.run_consume(queue, smtp)
+                smtp.data.assert_called_once()
+                self.assertNotIn('시스템 업데이트', queue.data['outbox/test.json']['html'])
+                self.assertFalse(Path('outputs.txt').exists())
+
+    def test_notice_signal_failure_does_not_change_success(self):
+        self.install_notice()
+        queue, smtp, _, _ = self.executive_fixture()
+        with patch.dict(os.environ, GITHUB_OUTPUT='.'):
+            self.run_consume(queue, smtp)
+        self.assertEqual(queue.data['jobs/test.json']['status'], 'delivery_complete')
+        smtp.data.assert_called_once()
+
     def test_executives_to_groups_cc_one_data_after_safe_mail_reconnect(self):
         queue, smtp, to, cc = self.executive_fixture()
         smtp.mail.side_effect = [smtplib.SMTPServerDisconnected('before MAIL reply'), (250, b'OK')]
@@ -351,6 +520,7 @@ class Integration(unittest.TestCase):
         self.assertTrue(queue.data['jobs/test.json']['ack'])
 
     def test_executive_group_partial_rcpt_refusal_preserves_four_receipts(self):
+        self.install_notice()
         queue, smtp, to, cc = self.executive_fixture()
         smtp.rcpt.side_effect = [(550 if a == to[1] else 250, b'response') for a in to + cc]
         with self.assertRaisesRegex(RuntimeError, '거부'):
@@ -362,8 +532,10 @@ class Integration(unittest.TestCase):
         self.assertEqual(Path('seen_news.json').read_bytes(), self.before)
         with self.assertRaises(RuntimeError):
             acknowledge(queue, 'test')
+        self.assertFalse(Path('outputs.txt').exists())
 
     def test_executive_group_data_disconnect_locks_all_and_prevents_resend(self):
+        self.install_notice()
         queue, smtp, to, cc = self.executive_fixture()
         smtp.data.side_effect = smtplib.SMTPServerDisconnected('after submission')
         with self.assertRaisesRegex(RuntimeError, 'DATA 응답'):
@@ -373,6 +545,7 @@ class Integration(unittest.TestCase):
             self.run_consume(queue, smtp)
         smtp.data.assert_called_once()
         self.assertEqual(Path('seen_news.json').read_bytes(), self.before)
+        self.assertFalse(Path('outputs.txt').exists())
 
     def test_unapproved_executive_recipient_fails_before_smtp(self):
         queue, smtp, _, _ = self.executive_fixture()
@@ -1191,8 +1364,11 @@ class Integration(unittest.TestCase):
         self.assertEqual(queue.data['outbox/test.json']['recipient_route'], 'configured')
 
     def test_owner_pipeline_preserves_production_history(self):
+        self.install_notice()
         queue, smtp = self.fixture('verification'), SMTP()
         self.run_consume(queue, smtp, True)
+        self.assertNotIn('시스템 업데이트', queue.data['outbox/test.json']['html'])
+        self.assertFalse(Path('outputs.txt').exists())
         self.assertEqual(smtp.calls[0][0], ['111715@koreainvestment.com'])
         self.assertEqual(len(smtp.calls), 1)
         self.assertEqual(self.before, Path('seen_news.json').read_bytes())
