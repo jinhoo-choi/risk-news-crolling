@@ -83,3 +83,10 @@ jobs:
             echo 'RISK_AUDIT state=failed recorded=false stage=started'
             exit 1
           fi
+      - name: Record accepted executive notice independently of history and ACK
+        if: always() && steps.consume.outputs.notice_accepted != ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTICE_ACCEPTED: ${{ steps.consume.outputs.notice_accepted }}
+        run: python risk_executive_notice.py
