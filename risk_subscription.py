@@ -21,7 +21,7 @@ from unittest.mock import patch
 from bs4 import BeautifulSoup
 
 import risk_executive_notice
-from risk_search_keywords import held_overseas_names
+from risk_search_keywords import held_overseas_names, log_search_budget
 from risk_queue import Queue, JOB_ID, now, digest
 from risk_result_validator import validate, utc_time
 from risk_body_quality import collected_body_quality
@@ -425,6 +425,8 @@ def collect(config, queue, verification=False, reviews_only=False, review_ids=No
                 search_errors.append((query, error))
             raise
     checkpoint('search')
+    if keywords:
+        log_search_budget(len(keywords))
     with patch.object(bot.requests, 'get', checked_get), ThreadPoolExecutor(max_workers=5) as pool:
         for rows in pool.map(bot.crawl_naver_news, keywords):
             raw.extend(a for a in rows if a.get('url') and a['url'] not in seen)

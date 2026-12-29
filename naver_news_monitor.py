@@ -146,6 +146,7 @@ from email.mime.text import MIMEText
 import json
 import csv
 import time
+import threading
 import os
 from datetime import datetime, timezone, timedelta
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -241,9 +242,15 @@ NAVER_CLIENT_ID   = os.environ["NAVER_CLIENT_ID"]
 NAVER_CLIENT_SECRET = os.environ["NAVER_CLIENT_SECRET"]
 
 # Search coverage is separate from the existing relevance/grade/delivery rules.
-from risk_search_keywords import COMMON_KEYWORDS, OVERSEAS_KEYWORDS, portfolio_keywords, held_overseas_names
+from risk_search_keywords import (
+    COMMON_KEYWORDS, OVERSEAS_KEYWORDS, NAVER_MAX_PAGES, log_search_budget,
+    portfolio_keywords, held_overseas_names,
+)
 KEYWORDS = list(COMMON_KEYWORDS)
-MAX_NEWS_PER_KEYWORD = 300   # 네이버 API 페이지 제한 (100건×3페이지)
+NAVER_PAGE_SIZE = 20
+NAVER_REQUESTS_PER_SECOND = 20
+_naver_request_lock = threading.Lock()
+_next_naver_request = 0.0
 USER_AGENTS = [
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36",
@@ -1865,6 +1872,44 @@ def save_seen_urls(seen: set, combos: set = None, title_norms: list = None, desc
             pass
         raise
 
+def _request_naver_news(params: dict, timeout: int):
+    """프로세스 내 병렬 검색·재시도·대체 URL 검색의 요청 시작 간격을 공유한다."""
+    global _next_naver_request
+    with _naver_request_lock:
+        delay = _next_naver_request - time.monotonic()
+        if delay > 0:
+            time.sleep(delay)
+        _next_naver_request = time.monotonic() + 1 / NAVER_REQUESTS_PER_SECOND
+
+    return requests.get(
+        "https://openapi.naver.com/v1/search/news.json",
+        headers={
+            "X-Naver-Client-Id": NAVER_CLIENT_ID,
+            "X-Naver-Client-Secret": NAVER_CLIENT_SECRET,
+        },
+        params=params,
+        timeout=timeout,
+    )
+
+
+def search_alternative_url(title: str) -> str:
+    """본문 크롤링 실패 시 네이버 뉴스 검색으로 동일 제목 기사 대체 URL 탐색"""
+    try:
+        # 제목 앞 30자로 검색 (특수문자 제거)
+        query = re.sub(r'[\[\]「」『』【】〔〕\(\)…]', '', title)[:30].strip()
+        res = _request_naver_news({"query": query, "display": 5}, timeout=8)
+        if res.status_code != 200:
+            return ""
+        items = res.json().get("items", [])
+        for item in items:
+            alt_url = item.get("link") or item.get("originallink", "")
+            if alt_url and alt_url != "":
+                return alt_url
+    except Exception:
+        pass
+    return ""
+
+
 def crawl_naver_news(keyword: str) -> list:
     """네이버 검색 API로 뉴스 수집 — 최근 14시간 기사만.
     사유: 실행 간 공백 구간의 기사가 어느 실행에도 안 걸려 영구 누락되는
@@ -1882,28 +1927,14 @@ def crawl_naver_news(keyword: str) -> list:
     cutoff_kst = now_kst - timedelta(hours=14)
     today_kst = now_kst.date()
 
-    headers = {
-        "X-Naver-Client-Id": NAVER_CLIENT_ID,
-        "X-Naver-Client-Secret": NAVER_CLIENT_SECRET,
-    }
     articles = []
-    start = 1
-
-    while True:
-        params = {
-            "query": keyword,
-            "display": 100,
-            "start": start,
-            "sort": "date",
-        }
+    # 2027-01-25 검색 API 기준. 관련도순이므로 total이나 기사 시각으로 탐색을 끝내지 않는다.
+    for page in range(NAVER_MAX_PAGES):
+        start = 1 + page * NAVER_PAGE_SIZE  # 1, 21, …, 181
+        params = {"query": keyword, "display": NAVER_PAGE_SIZE, "start": start}
         for crawl_attempt in range(3):
             try:
-                res = requests.get(
-                    "https://openapi.naver.com/v1/search/news.json",
-                    headers=headers,
-                    params=params,
-                    timeout=15,
-                )
+                res = _request_naver_news(params, timeout=15)
                 res.raise_for_status()
                 data = res.json()
                 break
@@ -1920,7 +1951,7 @@ def crawl_naver_news(keyword: str) -> list:
         if not items:
             break
 
-        for item in items:
+        for item in items[:NAVER_PAGE_SIZE]:
             pub_date_str = item.get("pubDate", "")
             try:
                 pub_dt = _pdt(pub_date_str).astimezone(kst)
@@ -1947,9 +1978,7 @@ def crawl_naver_news(keyword: str) -> list:
                     "body"   : "",
                 })
 
-        total = data.get("total", 0)
-        start += 100
-        if len(items) < 100 or start >= 301:
+        if len(items) < NAVER_PAGE_SIZE:
             break
 
     return articles
@@ -5834,6 +5863,8 @@ def main():
     if overseas_kws:
         print(f"  해외주식 동적 키워드 {len(overseas_kws)}개 추가: {overseas_kws[:6]}...")
 
+    if os.environ.get("RISK_ENGINE", "api") == "api":
+        log_search_budget(len(all_keywords))
     print(f"  키워드 {len(all_keywords)}개 병렬 크롤링 중...")
     with ThreadPoolExecutor(max_workers=5) as executor:
         futures = {executor.submit(crawl_keyword, kw): kw for kw in all_keywords}
@@ -6216,31 +6247,6 @@ def main():
         return
 
     print("  본문 크롤링 중... (전체 등급 — 2차 정밀검수용)")
-
-    def search_alternative_url(title: str) -> str:
-        """본문 크롤링 실패 시 네이버 뉴스 검색으로 동일 제목 기사 대체 URL 탐색"""
-        try:
-            # 제목 앞 30자로 검색 (특수문자 제거)
-            query = re.sub(r'[\[\]「」『』【】〔〕\(\)…]', '', title)[:30].strip()
-            res = requests.get(
-                "https://openapi.naver.com/v1/search/news.json",
-                headers={
-                    "X-Naver-Client-Id": NAVER_CLIENT_ID,
-                    "X-Naver-Client-Secret": NAVER_CLIENT_SECRET,
-                },
-                params={"query": query, "display": 5, "sort": "date"},
-                timeout=8,
-            )
-            if res.status_code != 200:
-                return ""
-            items = res.json().get("items", [])
-            for item in items:
-                alt_url = item.get("link") or item.get("originallink", "")
-                if alt_url and alt_url != "":
-                    return alt_url
-        except Exception:
-            pass
-        return ""
 
     def crawl_body(article):
         # 전체 등급 본문 크롤링 (기존 긴급·주의만 → 전체로 확장)

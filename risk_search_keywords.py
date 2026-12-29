@@ -3,6 +3,15 @@ import math
 import re
 
 
+NAVER_MAX_PAGES = 10
+
+
+def log_search_budget(keyword_count):
+    print(f"네이버 뉴스 검색 예상 호출량 — 키워드 {keyword_count}개, "
+          f"회차당 최대 {keyword_count * NAVER_MAX_PAGES}회 "
+          "(재시도·대체 URL 검색 제외, 일 한도 5,000회)")
+
+
 COMMON_KEYWORDS = [
     "기업 부실", "신용등급 하향", "기업 유동성 위기", "채무불이행",
     "기업회생", "상장폐지", "파산", "워크아웃", "부도", "거래정지",

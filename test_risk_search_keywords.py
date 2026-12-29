@@ -3,9 +3,66 @@ import copy
 import hashlib
 import os
 import unittest
+from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
+from unittest.mock import Mock, patch
 
 from risk_search_keywords import COMMON_KEYWORDS, OVERSEAS_KEYWORDS, portfolio_keywords
 from risk_reference_watch import reference_kind, verified_reference_watch
+
+
+class NaverNewsSearch(unittest.TestCase):
+    def setUp(self):
+        keys = ('EMAIL_SENDER', 'EMAIL_PASSWORD', 'EMAIL_RECEIVER', 'ANTHROPIC_API_KEY',
+                'NAVER_CLIENT_ID', 'NAVER_CLIENT_SECRET')
+        with patch.dict(os.environ, dict.fromkeys(keys, 'fake')):
+            import naver_news_monitor as bot
+        self.bot = bot
+        self.get = self.enterContext(patch.object(bot.requests, 'get'))
+        self.enterContext(patch.object(bot, '_next_naver_request', 0.0))
+        self.clock = self.enterContext(patch.object(bot, 'time'))
+        self.clock.monotonic.return_value = 100.0
+        self.now = datetime.now(timezone.utc)
+
+    def item(self, number, hours=1):
+        return {'title': f'기사 {number}', 'link': f'https://example.invalid/{number}',
+                'pubDate': format_datetime(self.now - timedelta(hours=hours))}
+
+    @staticmethod
+    def response(items, total):
+        response = Mock(status_code=200)
+        response.json.return_value = {'items': items, 'total': total}
+        return response
+
+    def test_ten_full_pages_ignore_total_and_stop_at_200(self):
+        self.get.side_effect = [
+            self.response([self.item(n) for n in range(start, start + 20)], total=1)
+            for start in range(1, 182, 20)
+        ]
+        rows = self.bot.crawl_naver_news('파산')
+        self.assertEqual([r['url'] for r in rows], [self.item(i)['link'] for i in range(1, 201)])
+        self.assertEqual(self.get.call_count, 10)
+        for call, start in zip(self.get.call_args_list, range(1, 182, 20)):
+            self.assertEqual(call.args[0], 'https://openapi.naver.com/v1/search/news.json')
+            self.assertEqual(call.kwargs['params'], {'query': '파산', 'display': 20, 'start': start})
+
+    def test_old_items_do_not_stop_search_but_short_page_does(self):
+        self.get.side_effect = [
+            self.response([self.item(n, 24) for n in range(1, 21)], total=200),
+            self.response([self.item(21, 15), self.item(22)], total=200),
+        ]
+        rows = self.bot.crawl_naver_news('신용등급')
+        self.assertEqual([r['title'] for r in rows], ['기사 22'])
+        self.assertEqual([c.kwargs['params']['start'] for c in self.get.call_args_list], [1, 21])
+
+    def test_alternative_uses_five_without_sort_and_shares_request_interval(self):
+        self.get.side_effect = [self.response([], total=200), self.response([self.item(1)], total=1)]
+        self.assertEqual(self.bot.crawl_naver_news('부도'), [])
+        self.assertEqual(self.bot.search_alternative_url('[기사] 1'), self.item(1)['link'])
+        self.assertEqual(self.get.call_count, 2)
+        self.assertEqual(self.get.call_args.kwargs['params'], {'query': '기사 1', 'display': 5})
+        self.clock.sleep.assert_called_once()
+        self.assertAlmostEqual(self.clock.sleep.call_args.args[0], 0.05)
 
 
 class SearchKeywords(unittest.TestCase):
