@@ -1985,6 +1985,11 @@ def crawl_naver_news(keyword: str) -> list:
 
 def _publisher_fragment(url: str, text: str) -> bool:
     """Skip standalone publisher boilerplate only during subscription collection."""
+    if re.match(r'https?://(?:www\.)?kpanews\.co\.kr/', url, re.I):
+        # The font preview ends in a complete sentence, even without an article.
+        return bool(re.fullmatch(
+            r'글자\s*크기\s*설정(?:\s*가){2,6}\s*기사의\s*본문\s*내용은\s*'
+            r'이\s*글자\s*크기로\s*변경됩니다[.]?', text.strip()))
     if re.match(r'https?://(?:www\.)?ohmynews\.com/', url, re.I):
         return bool(re.fullmatch(
             r'오마이뉴스\(스타\)에서는 누구나 글을 쓸 수 있습니다[.]?\s+'
