@@ -27,6 +27,7 @@ class ExtractionQuality(unittest.TestCase):
         bot = bridge.import_bot()
         prose = '회사가 다음 주부터 공장을 가동한다고 공시했다.'
         cases = [
+            ('kpanews.co.kr', '글자 크기 설정 가 가 가 기사의 본문 내용은 이 글자 크기로 변경됩니다.'),
             ('ohmynews.com', '오마이뉴스(스타)에서는 누구나 글을 쓸 수 있습니다 '
              '덧붙이는 글 | 다른 신문에도 실립니다. 저작권자(c) 오마이뉴스(시민기자)'),
             ('newsprime.co.kr', '참석자들이 기념 촬영하고 있다. (왼쪽부터) 대표와 임원. '
