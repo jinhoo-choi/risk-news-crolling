@@ -348,6 +348,29 @@ class PublisherFallbackQuality(unittest.TestCase):
         other = 'https://news.kbs.co.kr.example.org/article'
         self.assertEqual(collected_body_quality(prefix + footer, other, '')[0], 'verified')
 
+    def test_kookje_truncated_medical_teasers_need_unrelated_title(self):
+        url = 'http://www.kookje.co.kr/news2011/asp/newsbody.asp'
+        cards = ('김가람 가상병원 병원장 건강 관리에는 수면이 중요하다. 수면 시간은 '
+                 '이하늘 예시병원 운동센터 소장(재활 전문의) 가벼운 산책을 권한다. 걷다가 '
+                 '박바다 예시내과의원 과장 눈이 자주 피로하다. 눈의 건강을 지키려면 '
+                 '정겨울 가상한의원 원장 스트레칭을 권한다. 목을 움직이기')
+        title = '방송사 지분 변경에 관한 심사 결과'
+        self.assertEqual(body_quality(cards)[0], 'verified')
+        self.assertEqual(collected_body_quality(cards, url, title),
+                         ('unreadable', 'body_medical_columns_only'))
+        for text, source, headline in (
+                (cards, url, '눈의 피로와 스트레칭'),
+                (cards, url, ''),
+                (cards, url, '가상병원 안내'),
+                (cards, 'https://kookje.co.kr.example.org/', title),
+                (cards.split('정겨울')[0], url, title),
+                (cards + '가' * 201, url, title),
+                (cards + ' 문장이 완결된다.', url, title),
+                ('회사가 심사 결과를 발표했다. ' + cards, url, title),
+                (cards + ' 방송사 지분 변경이 승인됐다.', url, title)):
+            with self.subTest(text=text, source=source, headline=headline):
+                self.assertEqual(collected_body_quality(text, source, headline)[0], 'verified')
+
     def test_kookje_multiple_unrelated_medical_columns(self):
         url = 'https://www.kookje.co.kr/news2011/asp/newsbody.asp'
         title = '금융위와 국세청의 협력'

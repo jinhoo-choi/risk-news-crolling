@@ -74,6 +74,23 @@ def structured_body(soup, url):
     return ''
 
 
+def _medical_teasers_only(text, title):
+    """Four clipped Kookje teasers can each contain complete sentences."""
+    bylines = list(re.finditer(
+        r'(?<!\S)[가-힣]{2,4}\s+[가-힣]{1,15}(?:병원|의원)\s+'
+        r'(?:[가-힣]{1,10}센터\s+)?(?:병원장|소장|과장|원장)(?=\s|\()', text))
+    if len(bylines) != 4 or bylines[0].start() != 0:
+        return False
+    # Keep longer blocks and complete endings, which may contain real prose.
+    ends = [m.start() for m in bylines[1:]] + [len(text)]
+    for match, end in zip(bylines, ends):
+        fragment = text[match.end():end].rstrip()
+        if not (0 < len(fragment) <= 200 and fragment[-1].isalnum()):
+            return False
+    words = re.findall(r'[가-힣A-Za-z0-9]{2,}', title)
+    return bool(words) and not any(word in text for word in words)
+
+
 def collected_body_quality(text, url, title):
     """Check publisher-specific fallbacks only when collecting new source text."""
     status, reason = body_quality(text)
@@ -92,9 +109,11 @@ def collected_body_quality(text, url, title):
                     and body_quality(middle)[0] != 'verified'):
                 return 'unreadable', 'body_popular_links_only'
 
-    if (re.match(r'https?://(?:www\.)?kookje\.co\.kr/', url)
-            and re.search(r'금감원|금융위|공정위|국세청', title)
-            and not re.search(r'금융|금감원|공정위|공정거래|국세청|세무조사', text)
-            and len(re.findall(r'(?:병원|한의원)\s+(?:부원장|대표원장|원장)', text)) >= 3):
-        return 'unreadable', 'body_medical_columns_only'
+    if re.match(r'https?://(?:www\.)?kookje\.co\.kr/', url):
+        if _medical_teasers_only(text, title):
+            return 'unreadable', 'body_medical_columns_only'
+        if (re.search(r'금감원|금융위|공정위|국세청', title)
+                and not re.search(r'금융|금감원|공정위|공정거래|국세청|세무조사', text)
+                and len(re.findall(r'(?:병원|한의원)\s+(?:부원장|대표원장|원장)', text)) >= 3):
+            return 'unreadable', 'body_medical_columns_only'
     return status, reason
