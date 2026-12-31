@@ -102,7 +102,8 @@ class Exposure(unittest.TestCase):
 
     def test_foreign_issuer_alias_requires_exact_foreign_position(self):
         for alias, ticker, name in (("레너", "LEN", "Lennar Corporation"),
-                                    ("스텔란티스", "STLA", "STLA")):
+                                    ("스텔란티스", "STLA", "STLA"),
+                                    ("테라울프", "WULF", "TeraWulf Inc.")):
             with self.subTest(alias=alias):
                 positions = [row(name, ticker, kind)
                              for kind in ("해외주식", "해외대출", "해외담보")]
@@ -113,6 +114,15 @@ class Exposure(unittest.TestCase):
                 self.assertEqual(bot.find_exposure(alias, other), [])
                 self.assertEqual(bot.canonicalize_entity(alias, {}, exp), name)
                 self.assertEqual(bot.find_exposure(alias + " 계열사", {name: positions}), [])
+
+    def test_joint_foreign_card_includes_terawulf_once(self):
+        exp = {"아이렌": [row("아이렌", "IREN", "해외주식")],
+               "TeraWulf Inc.": [row("TeraWulf Inc.", "WULF", "해외주식")]}
+        names = ["아이렌", "테라울프"]
+        card = bot.build_exposure_html(names, exp, "2026-10-16")
+        self.assertIn("아이렌", card)
+        self.assertIn("TeraWulf Inc.", card)
+        self.assertEqual(card, bot.build_exposure_html(names + ["WULF"], exp, "2026-10-16"))
 
     def test_reviewed_korean_names_resolve_only_exact_snapshot_ticker(self):
         names = [("코어위브", "CRWV", "CoreWeave, Inc."),

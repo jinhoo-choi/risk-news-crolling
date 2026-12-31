@@ -1552,7 +1552,7 @@ REVIEWED_ISSUER_TICKERS = {
 
 
 # These aliases identify overseas positions only, even if a local code collides.
-FOREIGN_ISSUER_TICKERS = {"레너": "LEN", "스텔란티스": "STLA"}
+FOREIGN_ISSUER_TICKERS = {"레너": "LEN", "스텔란티스": "STLA", "테라울프": "WULF"}
 
 
 def action_exposure_rows(entities, exposure_data):
