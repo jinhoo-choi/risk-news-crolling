@@ -396,11 +396,12 @@ class EventHistory:
         headline_facts = material_facts(title, now=self.now)
         threshold = 0.6 if headline_facts else 0.72
         duplicate = any(SequenceMatcher(None, _compact(title), t).ratio() >= threshold for t in titles)
-        if scope == "self" and not duplicate and headline_facts and titles:
+        if scope == "self" and not duplicate and titles:
             # Diagnose possible repeat cards without logging article or portfolio data.
             # Low similarity still leaves unfamiliar developments eligible for review.
             try:
-                print("[event_history] self known_stage low_title_similarity")
+                stage = "known_stage" if headline_facts else "unparsed_stage"
+                print(f"[event_history] self {stage} low_title_similarity")
             except (OSError, ValueError):
                 pass  # Unavailable or closed diagnostic stream.
         return duplicate

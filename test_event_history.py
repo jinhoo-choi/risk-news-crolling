@@ -136,6 +136,22 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(output.getvalue().splitlines(), ["[event_history] self known_stage low_title_similarity"])
         self.assertEqual(json.dumps(self.history.serialize(), sort_keys=True), before)
 
+    def test_owner_unparsed_stage_only_diagnoses_low_similarity_with_prior_history(self):
+        name = "예시유통"
+        first = "예시유통 단기사채 사기 혐의로 임원 기소"
+        second = "전직 대표 기소, 채권 발행 최종 책임은 어디에"
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertFalse(self.history.duplicate(name, second, scope="self"))
+            self.history.record(name, first, scope="full")
+            self.history.record(name, first, scope="self")
+            before = json.dumps(self.history.serialize(), sort_keys=True)
+            self.assertFalse(self.history.duplicate(name, second, scope="full"))
+            self.assertFalse(self.history.duplicate(name, second + " 300억원", scope="self"))
+            self.assertTrue(self.history.duplicate(name, first, scope="self"))
+            self.assertFalse(self.history.duplicate(name, second, scope="self"))
+        self.assertEqual(output.getvalue().splitlines(), ["[event_history] self unparsed_stage low_title_similarity"])
+        self.assertEqual(json.dumps(self.history.serialize(), sort_keys=True), before)
+
     def test_owner_diagnostic_io_error_does_not_block_delivery(self):
         self.history.record("예시제조", "예시제조, 기업회생 신청", scope="self")
         with patch("builtins.print", side_effect=OSError("log unavailable")) as log:
