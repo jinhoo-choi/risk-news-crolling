@@ -311,8 +311,13 @@ def crawl_broker(broker: dict, status=None) -> list:
         print(f"  [{company}] 원본 {len(raw_items)}건 / 키워드 일치 {len(items)}건")
         return items
     except Exception as e:
-        status.update(error_type=type(e).__name__, error=str(e))
-        print(f"::warning::[{company}] 공지 수집 실패 — 해당 소스 건너뜀: {e}")
+        message = str(e)
+        if isinstance(e, requests.HTTPError) and status["http_status"] == 403:
+            # A denied request tells us nothing about the contents of the board.
+            status["failure_reason"] = "access_denied"
+            message = "HTTP 403 접근 거부 — 공지 목록 미확인. 공식 게시판 주소와 접근 정책을 확인하세요."
+        status.update(error_type=type(e).__name__, error=message)
+        print(f"::warning::[{company}] 공지 수집 실패 — 해당 소스 건너뜀: {message}")
         return []
 
 

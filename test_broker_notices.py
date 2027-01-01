@@ -422,6 +422,17 @@ class BrokerNoticeTests(unittest.TestCase):
         self.assertIn('404', summary)
         self.assertEqual(saved, 3)  # Healthy empty feeds may clean old nonmatching rows.
 
+    def test_kiwoom_403_reports_access_denied_and_continues(self):
+        rc, report, summary, saved = self.run_main({'kiwoom'}, error_status=403)
+        self.assertEqual((rc, report['status'], report['failed_sources'], saved),
+                         (0, 'degraded', 1, 6))
+        source = next(s for s in report['sources'] if s['company'] == '키움증권')
+        self.assertEqual((source['status'], source['error_type'], source['http_status']),
+                         ('error', 'HTTPError', 403))
+        self.assertEqual(source['failure_reason'], 'access_denied')
+        self.assertEqual(source['attempts'], 1)
+        self.assertIn('HTTP 403 접근 거부', summary)
+
     def test_samsung_410_is_skipped_without_touching_csv(self):
         def get(url, **kwargs):
             kind = next(x['type'] for x in b.BROKERS if x['url'] == url)
@@ -501,7 +512,8 @@ def get(url, **kwargs):
     if failure == 'ConnectTimeout':
         raise notices.requests.exceptions.ConnectTimeout('connect timeout=10')
     if failure == 'HTTPError':
-        return response(kind, status=503, body='unavailable')
+        code = 403 if kind == 'kiwoom' else 503
+        return response(kind, status=code, body='HTTP error')
     if kind in ('kb', 'kiwoom'):
         return response(kind, body='<tbody></tbody>')
     return response(kind)
