@@ -16,6 +16,8 @@
 각 항목은 '이래야 한다(정탐)'와 '이러면 안 된다(오탐)'를 짝으로 둔다.
 """
 import sys, types, os, io, contextlib
+from datetime import datetime, timezone
+from unittest.mock import patch
 import pandas as pd
 
 fake = types.ModuleType("yfinance")
@@ -421,13 +423,18 @@ DIRTY = [
 for n, t, bad in DIRTY:
     o, f = nm.sanitize_customer_notice(t, exp)
     chk("문구", f"제거 {n}", bad not in o, o[:44])
-_cm = __import__("datetime").datetime.now().month  # 현재월 기준(하드코딩 8월 → 월 넘김 시 실패하던 문제)
-o, f = nm.sanitize_customer_notice(f"E사는 2025년 {_cm}월 10일 상장 폐지 예정입니다.", exp)
-chk("문구", "과거 연도 제거", "2025년" not in o and f"{_cm}월 10일" in o, o[:44])
-o, f = nm.sanitize_customer_notice("F사는 2026년 8월 10일 상장 폐지 예정입니다.", exp)
-chk("문구", "당해 연도 보존", "2026년" in o, o[:44])
-o, f = nm.sanitize_customer_notice("G사는 2027년 만기 도래 예정입니다.", exp)
-chk("문구", "내년 보존", "2027년" in o, o[:44])
+# KST 새해 첫날을 고정해 실행 연도와 러너의 시간대에 의존하지 않는다.
+with patch.object(nm, "datetime", wraps=datetime) as clock:
+    instant = datetime(2026, 12, 31, 15, 0, tzinfo=timezone.utc)
+    clock.now.side_effect = lambda tz: instant.astimezone(tz)
+    o, f = nm.sanitize_customer_notice("E사는 2026년 1월 10일 상장 폐지 예정입니다.", exp)
+    chk("문구", "과거 연도 제거", "2026년" not in o and "1월 10일" in o, o[:44])
+    o, f = nm.sanitize_customer_notice("F사는 2027년 1월 10일 상장 폐지 예정입니다.", exp)
+    chk("문구", "당해 연도 보존", "2027년 1월 10일" in o, o[:44])
+    o, f = nm.sanitize_customer_notice("G사는 2028년 만기 도래 예정입니다.", exp)
+    chk("문구", "내년 보존", "2028년" in o, o[:44])
+    o, f = nm.sanitize_customer_notice("H사는 2029년 만기 도래 예정입니다.", exp)
+    chk("문구", "내후년 제거", "2029년" not in o and "만기 도래" in o, o[:44])
 o, f = nm.sanitize_customer_notice(
     "여신 1억원 이상 고객은 확인 바랍니다.", exp)
 chk("문구", "임계 표현 보존", "1억원 이상" in o, o[:44])
