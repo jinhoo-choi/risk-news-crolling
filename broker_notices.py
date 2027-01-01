@@ -161,8 +161,13 @@ def parse_notices(res, broker: dict) -> list:
         soup = BeautifulSoup(res.content, "html.parser", from_encoding="euc-kr")
         board = soup.select_one('input[name="boardName"]')
         table = soup.select_one("table.bbs_list_type1")
-        if board is None or board.get("value") != "nNoticeCFM" or table is None:
-            raise ValueError("신한 공지 목록 구조 불일치")
+        # 공개 경고에는 응답 본문이나 실제 입력값 대신 고정된 상태만 남긴다.
+        board_state = "missing" if board is None else (
+            "ok" if board.get("value") == "nNoticeCFM" else "mismatch")
+        if board_state != "ok" or table is None:
+            table_state = "missing" if table is None else "ok"
+            raise ValueError(
+                f"신한 공지 목록 구조 불일치 (board={board_state}, table={table_state})")
         seen = set()
         for a in table.select(".subject a"):
             match = re.fullmatch(r"javascript:view\('(\d+)'\s*,\s*'(\d+)'\)", a.get("onclick", ""))
