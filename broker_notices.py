@@ -80,15 +80,20 @@ def _nh_ca_bundle():
     Downloaded over HTTPS from that official path; issuer is GlobalSign Root R3.
     Intermediate SHA256 (DER):
     b676ffa3179e8812093a1b5eafee876ae7a6aaf231078dad1bfb21cd2893764a
+    The alternate EV chain observed in run 49131043181 uses the R3 issuer at
+    https://secure.globalsign.com/cacert/gsgccr3evtlsca2025.crt (DER SHA256
+    1b2928021a4b89cf0f572a2436e914e25412ad58edee221e6c7c3c5437179a26).
     The server leaf is not pinned/trusted; normal expiry/hostname/root checks apply.
     """
     roots = Path(requests.certs.where()).read_bytes()
-    intermediate = (Path(__file__).parent / "certs" / "nh-globalsign-rsa-ov-2018.pem").read_bytes()
+    certs = Path(__file__).parent / "certs"
+    ov = (certs / "nh-globalsign-rsa-ov-2018.pem").read_bytes()
+    ev = (certs / "nh-globalsign-gcc-r3-ev-2025.pem").read_bytes()
     # A per-request temporary bundle avoids global CA changes and runtime AIA I/O.
     # Missing/unreadable certificates fail before any HTTP request.
     with tempfile.TemporaryDirectory(prefix="nh-notice-ca-") as directory:
         bundle = Path(directory) / "ca.pem"
-        bundle.write_bytes(roots.rstrip() + b"\n" + intermediate)
+        bundle.write_bytes(b"\n".join((roots.rstrip(), ov.rstrip(), ev)))
         yield str(bundle)
 
 
